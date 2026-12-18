@@ -1,0 +1,5 @@
+Model,Accuracy (%),Acc 95% CI (%),Precision,Sensitivity (Recall),Specificity,F1-Score,ROC-AUC,AUC 95% CI,Training Time (s)
+Custom CNN (Baseline),97.5,"[96.33, 98.67]",0.9703,0.98,0.97,0.9751,0.9947,"[0.9870, 0.9990]",186.62
+EfficientNetB0 (End-to-End),98.83,"[98.00, 99.67]",0.9867,0.99,0.9867,0.9884,0.9999,"[0.9996, 1.0000]",287.69
+Deep Features + Random Forest,99.17,"[98.50, 99.83]",0.99,0.9933,0.99,0.9917,0.9992,"[0.9978, 1.0000]",3.28
+Deep Features + SVM (Proposed),99.33,"[98.67, 99.83]",0.9933,0.9933,0.9933,0.9933,0.9998,"[0.9996, 1.0000]",5.79

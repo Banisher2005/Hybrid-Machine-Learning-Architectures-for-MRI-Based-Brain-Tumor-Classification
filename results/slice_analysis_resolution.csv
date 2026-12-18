@@ -1,0 +1,4 @@
+Native Resolution Slice,Test Scans (n),Tumor Rate (%),Custom CNN (Baseline),EfficientNetB0 (End-to-End),Deep Features + Random Forest,Deep Features + SVM (Proposed)
+Low-Res (Bottom 33%),200,21.0,97.5,100.0,100.0,100.0
+Mid-Res (Middle 33%),200,71.5,97.5,98.0,98.0,99.0
+High-Res (Top 33%),200,57.5,97.5,98.5,99.5,99.0

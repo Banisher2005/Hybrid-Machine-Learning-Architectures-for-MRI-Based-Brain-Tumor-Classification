@@ -1,0 +1,6 @@
+Study / Architecture,Paper Benchmark Accuracy (%),Live Run Accuracy (%)
+Kurup et al. [18] — Conventional CNN,92.6,—
+Badža et al. [1] — Deep CNN,94.0,—
+Rashmi et al. [14] — Hybrid CNN (Morphological Features),96.5,—
+Proposed Study — Custom CNN (Baseline),96.67,97.50
+Proposed Study — Deep Features + SVM (Optimal),99.0,99.33
