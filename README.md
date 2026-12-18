@@ -181,10 +181,11 @@ pytest tests/test_pipeline.py
 
 If you find this code or methodology useful in your research, please cite our paper:
 
+
 ```bibtex
 @inproceedings{kansal2025comparative,
   title     = {A Comparative Evaluation of Deep Learning and Hybrid Machine Learning Architectures for MRI-Based Brain Tumor Classification},
-  author    = {Kansal, Tejasvin and Kumar, Abhinav and Thombare, Atharv and Harikrishnan, Krisheka and Natarajan, Sowmya and Kuresan, Harisudha},
+  author    = {Tejasvin Kansal, Abhinav Kumar, Atharv Thombare, Krisheka Harikrishnan, Sowmya Natarajan, Harisudha Kuresan},
   institution = {SRM Institute of Science and Technology, Kattankulathur, Tamil Nadu, India},
   year      = {2025},
   url       = {https://github.com/Banisher2005/Hybrid-Machine-Learning-Architectures-for-MRI-Based-Brain-Tumor-Classification}
