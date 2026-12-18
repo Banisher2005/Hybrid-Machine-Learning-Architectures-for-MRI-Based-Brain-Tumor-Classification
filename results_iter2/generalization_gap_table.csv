@@ -1,0 +1,10 @@
+Model,Train Acc (%),Group 5-Fold OOF (%),Inner-Val Acc (%),Group-Disjoint Test (%),Clean-Strict A (%),Clean-NearFlip A (%),Train - TestB Gap (pp)
+Custom CNN (Iter2),44.52,,50.49,52.96,,,-8.44
+EfficientNetB0 (End-to-End),99.95,,94.82,97.31,97.19,83.87,2.64
+DenseNet121 (End-to-End),97.99,,90.94,94.25,93.82,74.19,3.74
+EffNetB0-TTA + RBF-SVM,100.0,99.3,,97.31,97.19,83.87,2.69
+DenseNet121-TTA + RBF-SVM,99.63,96.15,,97.31,94.94,74.19,2.32
+Fused (2304-D) + L2 LogReg,100.0,99.06,,98.2,96.63,80.65,1.8
+Fused (2304-D) + Reg-RF,100.0,98.85,,98.03,97.75,87.1,1.97
+Fused (2304-D) + RBF-SVM,99.84,99.3,,98.38,96.07,77.42,1.46
+Calibrated Soft-Voting Ensemble,99.96,99.3,,98.38,96.63,80.65,1.58

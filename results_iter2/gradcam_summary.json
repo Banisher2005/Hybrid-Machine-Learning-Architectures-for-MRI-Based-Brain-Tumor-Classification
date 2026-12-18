@@ -1,0 +1,7 @@
+{
+  "n_evaluated_scans": 40,
+  "efficientnetb0_cam_in_brain_mean": 0.6998,
+  "efficientnetb0_cam_in_brain_std": 0.2259,
+  "densenet121_cam_in_brain_mean": 0.4858,
+  "densenet121_cam_in_brain_std": 0.2686
+}

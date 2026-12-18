@@ -1,0 +1,72 @@
+{
+  "n_valid_images": 3000,
+  "n_corrupt_skipped": 0,
+  "corrupt_files": [],
+  "tiers": [
+    {
+      "tier": "Exact MD5",
+      "pairs": 1,
+      "cross_class_pairs": 0,
+      "multi_image_groups": 1,
+      "images_in_multi_groups": 2,
+      "max_group_size": 2,
+      "unique_scan_units": 2999,
+      "cross_split_pairs_seed42": 0,
+      "test_contaminated_seed42": 0,
+      "test_contaminated_pct": 0.0,
+      "test_clean_seed42": 600
+    },
+    {
+      "tier": "Strict (dH<=2, pH<=4, r>=0.95)",
+      "pairs": 3763,
+      "cross_class_pairs": 0,
+      "multi_image_groups": 660,
+      "images_in_multi_groups": 2238,
+      "max_group_size": 22,
+      "unique_scan_units": 1422,
+      "cross_split_pairs_seed42": 1235,
+      "test_contaminated_seed42": 422,
+      "test_contaminated_pct": 70.33,
+      "test_clean_seed42": 178
+    },
+    {
+      "tier": "Near (dH<=6, pH<=10, r>=0.90)",
+      "pairs": 6791,
+      "cross_class_pairs": 0,
+      "multi_image_groups": 613,
+      "images_in_multi_groups": 2740,
+      "max_group_size": 24,
+      "unique_scan_units": 873,
+      "cross_split_pairs_seed42": 2201,
+      "test_contaminated_seed42": 541,
+      "test_contaminated_pct": 90.17,
+      "test_clean_seed42": 59
+    },
+    {
+      "tier": "Near + H-Flip (Canonical)",
+      "pairs": 14928,
+      "cross_class_pairs": 4,
+      "multi_image_groups": 330,
+      "images_in_multi_groups": 2830,
+      "max_group_size": 70,
+      "unique_scan_units": 500,
+      "cross_split_pairs_seed42": 4839,
+      "test_contaminated_seed42": 569,
+      "test_contaminated_pct": 94.83,
+      "test_clean_seed42": 31
+    }
+  ],
+  "seed42_test_size": 600,
+  "seed42_nn_dhash0": 265,
+  "seed42_nn_corr99": 347,
+  "median_hw_by_class": {
+    "no": [
+      238.0,
+      227.0
+    ],
+    "yes": [
+      342.0,
+      283.0
+    ]
+  }
+}

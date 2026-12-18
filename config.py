@@ -1,8 +1,13 @@
 """Central configuration and reproducibility utilities for the BR35H MRI pipeline.
 
-Implements the exact experimental defaults from:
-    "A Comparative Evaluation of Deep Learning and Hybrid Machine Learning
-    Architectures for MRI-Based Brain Tumor Classification"
+Implements the Iteration 2 leak-free, anti-overfitting experimental framework:
+    - Dual evaluation protocols: Protocol A (locked seed=42 80/20 + contamination
+      stratification) and Protocol B (group-disjoint StratifiedGroupKFold on
+      canonical near+hflip duplicate clusters).
+    - Zero test-set leakage: inner validation carved strictly from X_train via
+      StratifiedGroupKFold(7); X_test is never touched during training or tuning.
+    - Dual-backbone deep feature extraction (EfficientNetB0 + DenseNet121) with
+      2-View TTA (2,304-D fused embeddings) and group 5-fold CV hybrid pipelines.
 """
 
 from __future__ import annotations
@@ -32,9 +37,20 @@ KAGGLE_WORKING_ROOT: Path = Path("/kaggle/working")
 DEFAULT_LOCAL_DATA_DIR: Path = Path("./Dataset")
 DEFAULT_LOCAL_ZIP_PATH: Path = Path("./Dataset.zip")
 
-# Canonical model display names (matching Paper Table I)
+# Canonical model display names (Iteration 2 + legacy aliases)
 MODEL_NAME_CNN: str = "Custom CNN"
 MODEL_NAME_EFFNET: str = "EfficientNetB0"
+MODEL_NAME_DENSENET: str = "DenseNet121"
+MODEL_NAME_EFF_SVM: str = "EffB0-TTA + RBF-SVM"
+MODEL_NAME_DENSE_SVM: str = "DenseNet121-TTA + RBF-SVM"
+MODEL_NAME_FUSED_LR: str = "Fused (2304-D) + L2 LogReg"
+MODEL_NAME_FUSED_RF: str = "Fused (2304-D) + Regularized RF"
+MODEL_NAME_FUSED_SVM: str = "Fused (2304-D) + RBF-SVM"
+MODEL_NAME_ENSEMBLE: str = "Calibrated Soft-Voting Ensemble"
+MODEL_NAME_THUMBNAIL_1NN: str = "Baseline: 64x64 Thumbnail 1-NN"
+MODEL_NAME_METADATA_RF: str = "Baseline: Metadata-Only RF"
+
+# Legacy Iteration 1 aliases kept for backward compatibility
 MODEL_NAME_HYBRID_RF: str = "Deep Features + RF"
 MODEL_NAME_HYBRID_SVM: str = "Deep Features + SVM"
 
@@ -45,55 +61,77 @@ def is_kaggle_environment() -> bool:
 
 
 def default_output_dir() -> Path:
-    """Return the default results directory for Kaggle or local execution."""
+    """Return the default Iteration 2 results directory for Kaggle or local execution."""
     if is_kaggle_environment():
-        return KAGGLE_WORKING_ROOT / "results"
-    return Path("./results")
+        return KAGGLE_WORKING_ROOT / "results_iter2"
+    return Path("./results_iter2")
 
 
 @dataclass
 class PipelineConfig:
-    """Configuration container for the full experimental pipeline."""
+    """Configuration container for the Iteration 2 experimental pipeline."""
 
     # Paths
     data_dir: Optional[Path] = None
     output_dir: Path = field(default_factory=default_output_dir)
+    iter1_predictions_path: Optional[Path] = None
 
-    # Reproducibility & Data
+    # Protocol & Data
+    protocol: str = "both"  # "a", "b", or "both"
     seed: int = DEFAULT_SEED
     image_size: Tuple[int, int] = IMAGE_SIZE
     test_size: float = TEST_SIZE
+    inner_val_splits: int = 7
+    cv_folds: int = 5
     max_samples_per_class: Optional[int] = None
     smoke_test: bool = False
 
-    # Shared DL training settings
+    # Shared DL training & anti-overfitting settings
     batch_size: int = 32
-    early_stopping_patience: int = 5
+    use_mixed_precision: bool = True
+    label_smoothing: float = 0.05
+    weight_decay: float = 1e-4
+    l2_reg: float = 1e-4
+    early_stopping_patience: int = 3
     reduce_lr_patience: int = 2
     reduce_lr_factor: float = 0.5
     min_lr: float = 1e-6
 
     # Model 1: Custom CNN Baseline
-    cnn_epochs: int = 30
+    cnn_epochs: int = 20
     cnn_learning_rate: float = 1e-3
 
     # Model 2: EfficientNetB0 Two-Phase Transfer Learning
     use_pretrained_weights: bool = True
-    phase1_epochs: int = 10
-    phase1_learning_rate: float = 1e-3
-    phase2_epochs: int = 15
-    phase2_learning_rate: float = 1e-5
+    effnet_phase1_epochs: int = 5
+    effnet_phase1_lr: float = 1e-3
+    effnet_phase2_epochs: int = 12
+    effnet_phase2_lr: float = 3e-5
+    effnet_unfreeze_from: str = "block5a_"
+
+    # Model 3: DenseNet121 Two-Phase Transfer Learning
+    densenet_phase1_epochs: int = 4
+    densenet_phase1_lr: float = 1e-3
+    densenet_phase2_epochs: int = 10
+    densenet_phase2_lr: float = 3e-5
+    densenet_unfreeze_from: str = "conv5_"
+
     feature_layer_name: str = "deep_features"
 
-    # Models 3 & 4: Hybrid ML classifiers
-    rf_n_estimators: int = 100
+    # Hybrid ML settings
+    use_tta: bool = True
+    pca_variance: float = 0.95
+    rf_n_estimators: int = 300
     rf_n_jobs: int = -1
-    svm_kernel: str = "rbf"
-    svm_c: float = 1.0
+
+    # Explainability (Grad-CAM)
+    run_gradcam: bool = True
+    gradcam_max_errors: int = 8
 
     # Evaluation & plotting
-    n_bootstrap: int = 1000
+    n_bootstrap: int = 2000
     confidence_level: float = 0.95
+    n_ece_bins: int = 15
     figure_dpi: int = 300
     save_models: bool = False
 
@@ -102,6 +140,15 @@ class PipelineConfig:
             self.data_dir = Path(self.data_dir)
         if not isinstance(self.output_dir, Path):
             self.output_dir = Path(self.output_dir)
+        if self.iter1_predictions_path is not None and not isinstance(
+            self.iter1_predictions_path, Path
+        ):
+            self.iter1_predictions_path = Path(self.iter1_predictions_path)
+        self.protocol = self.protocol.lower().strip()
+        if self.protocol not in {"a", "b", "both"}:
+            raise ValueError(
+                f"Invalid protocol '{self.protocol}'. Expected one of 'a', 'b', or 'both'."
+            )
 
     @property
     def input_shape(self) -> Tuple[int, int, int]:
@@ -118,6 +165,27 @@ class PipelineConfig:
     @property
     def efficientnet_weights(self) -> Optional[str]:
         return "imagenet" if self.use_pretrained_weights else None
+
+    @property
+    def densenet_weights(self) -> Optional[str]:
+        return "imagenet" if self.use_pretrained_weights else None
+
+    # Legacy property aliases for backward compatibility
+    @property
+    def phase1_epochs(self) -> int:
+        return self.effnet_phase1_epochs
+
+    @property
+    def phase2_epochs(self) -> int:
+        return self.effnet_phase2_epochs
+
+    @property
+    def phase1_learning_rate(self) -> float:
+        return self.effnet_phase1_lr
+
+    @property
+    def phase2_learning_rate(self) -> float:
+        return self.effnet_phase2_lr
 
     def ensure_output_dirs(self) -> None:
         """Create output and figure directories if they do not exist."""
@@ -175,3 +243,32 @@ def configure_gpu() -> list[str]:
             logger.warning("Could not set memory growth for %s: %s", gpu.name, exc)
     logger.info("Configured %d GPU(s) with memory growth: %s", len(gpus), gpu_names)
     return gpu_names
+
+
+def configure_mixed_precision(enable: bool = True) -> str:
+    """Configure TensorFlow mixed precision policy (auto-enabled on GPU, float32 on CPU).
+
+    Returns:
+        Active Keras dtype policy name (``'mixed_float16'`` or ``'float32'``).
+    """
+    try:
+        import tensorflow as tf
+        from tensorflow.keras import mixed_precision
+    except ImportError:
+        logger.debug("TensorFlow not installed; skipped mixed precision configuration.")
+        return "float32"
+
+    gpus = tf.config.list_physical_devices("GPU")
+    if enable and gpus:
+        policy_name = "mixed_float16"
+    else:
+        policy_name = "float32"
+
+    mixed_precision.set_global_policy(policy_name)
+    logger.info(
+        "Mixed precision policy set to '%s' (enable=%s, gpus=%d).",
+        policy_name,
+        enable,
+        len(gpus),
+    )
+    return policy_name

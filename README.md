@@ -5,6 +5,11 @@
 [![scikit-learn](https://img.shields.io/badge/scikit--learn-1.x-F7931E.svg)](https://scikit-learn.org/)
 [![Dataset: BR35H](https://img.shields.io/badge/Dataset-BR35H%20MRI-20BEFF.svg)](https://www.kaggle.com/datasets/ahmedhamada0/brain-tumor-detection)
 
+> **Branch Notice (`Iteration2` — Anti-Overfitting & Generalization Upgrade)**  
+> - **Iteration 1 Baseline Backup:** Branch [`Iteration1`](https://github.com/Banisher2005/Hybrid-Machine-Learning-Architectures-for-MRI-Based-Brain-Tumor-Classification/tree/Iteration1) preserves the exact original reproduction + IEEE report (`REPORT_ITERATION1.md`).  
+> - **Iteration 2 Full Report:** See [`REPORT_ITERATION2.md`](REPORT_ITERATION2.md) for the BR35H near-duplicate leakage audit (94.83% contamination in random splits), zero-leakage **Protocol B (Group-Disjoint)** benchmark (**98.38% accuracy**, **0.9989 ROC-AUC**, **1.46 pp** Train–Test gap, **0.0128 ECE**), **Protocol A** (**99.33%** Fused Reg-RF / **99.17%** EffNetB0-TTA SVM with **0.0050 ECE**), and **Grad-CAM** clinical explainability.  
+> - **Kaggle GPU Kernel (Iteration 2):** [banisher/hybrid-ml-mri-brain-tumor-iteration2](https://www.kaggle.com/code/banisher/hybrid-ml-mri-brain-tumor-iteration2) (`notebooks/brain_tumor_hybrid_iteration2_kaggle.ipynb`).
+
 Official code repository for the research paper:
 
 > **A Comparative Evaluation of Deep Learning and Hybrid Machine Learning Architectures for MRI-Based Brain Tumor Classification**  

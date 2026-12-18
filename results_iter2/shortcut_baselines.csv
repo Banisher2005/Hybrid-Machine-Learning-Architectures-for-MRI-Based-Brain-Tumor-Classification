@@ -1,0 +1,5 @@
+Protocol,Baseline,Accuracy (%),Acc Wilson 95% CI (%),ROC-AUC,F1-Score,Time (s)
+Protocol A (seed=42),Shortcut: 1-NN (64x64 Thumbnail),98.5,"[97.17, 99.21]",0.985,0.9849,0.14
+Protocol A (seed=42),Shortcut: Metadata-Only RF (No Pixels),96.67,"[94.91, 97.83]",0.9961,0.9667,0.62
+Protocol B (Group-Disjoint),Shortcut: 1-NN (64x64 Thumbnail),84.38,"[81.13, 87.16]",0.841,0.8581,0.13
+Protocol B (Group-Disjoint),Shortcut: Metadata-Only RF (No Pixels),91.56,"[88.96, 93.60]",0.9867,0.9253,0.62

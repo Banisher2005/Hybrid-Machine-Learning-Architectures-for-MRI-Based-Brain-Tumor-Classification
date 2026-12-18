@@ -1,7 +1,7 @@
 {
-  "id": "banisher/hybrid-ml-mri-brain-tumor-classification",
-  "title": "Hybrid ML MRI Brain Tumor Classification",
-  "code_file": "brain_tumor_hybrid_kaggle.ipynb",
+  "id": "banisher/hybrid-ml-mri-brain-tumor-iteration2",
+  "title": "Hybrid ML MRI Brain Tumor Iteration2",
+  "code_file": "brain_tumor_hybrid_iteration2_kaggle.ipynb",
   "language": "python",
   "kernel_type": "notebook",
   "is_private": true,

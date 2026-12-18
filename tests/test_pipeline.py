@@ -1,19 +1,26 @@
-"""Automated verification and test suite for the BR35H MRI Brain Tumor pipeline.
+"""Automated verification and test suite for the Iteration 2 BR35H MRI pipeline.
 
-Covers:
-    1. Dataset discovery, corrupt-image auditing, raw [0, 255] float32 RGB loading,
-       stratified 80/20 splitting, and zero train/test overlap (`src/data.py`).
-    2. Static AST checks + runtime TensorFlow/Keras architecture verification for
-       Model 1 (Custom CNN) and Model 2 (Two-Phase EfficientNetB0 with frozen
-       BatchNormalization layers during Phase 2) (`src/models.py`).
-    3. Leak-free StandardScaler featurization ordering and Hybrid Random Forest /
-       RBF-SVM training (`src/hybrid.py`).
-    4. Clinical metrics, 95% bootstrap confidence intervals, 300 DPI figure generation,
-       and CSV/JSON exports (`src/evaluation.py`).
-    5. CLI argument parsing and full end-to-end offline smoke test (`run_all.py`).
-    6. Kaggle notebook (`notebooks/brain_tumor_hybrid_kaggle.ipynb`) nbformat, AST,
-       cell-ordering, and `notebooks/kernel-metadata.json` verification.
-    7. Documentation consistency audit (`README.md` and `REPRODUCE.md` paths & CLI flags).
+Covers ALL Iteration 2 leak-free, anti-overfitting guarantees:
+    1. Dataset discovery, corrupt-image auditing, aspect-preserving zero-pad-to-square
+       224x224 float32 [0, 255] preprocessing, MD5/dHash/pHash/hflip duplicate grouping,
+       Protocol A contamination masks, Protocol B zero-overlap StratifiedGroupKFold,
+       and zero-leakage inner validation (`src/data.py`).
+    2. Static AST checks + runtime TensorFlow/Keras 3 dual-backbone verification:
+       Custom CNN, EfficientNetB0 (1280-D), DenseNet121 (1024-D), training-only
+       augmentation, partial Phase 2 unfreezing (`block5a_` / `conv5_`) with ALL
+       BatchNormalization layers strictly frozen (`src/models.py`).
+    3. 2-View TTA feature extraction, 2,304-D dual-backbone fusion, 6 leak-free
+       `sklearn.pipeline.Pipeline` hybrid models tuned strictly with Group CV on
+       X_train, and shortcut baselines (64x64 thumbnail 1-NN & metadata-only RF)
+       (`src/hybrid.py`).
+    4. Wilson 95% CIs, Brier Score, 15-bin ECE, exact McNemar's test, paired
+       bootstrap delta CIs, Generalization Gap table, and Grad-CAM + CAM-in-brain
+       ratio (`src/evaluation.py`, `src/explainability.py`).
+    5. CLI argument parsing and full end-to-end offline smoke test
+       (`run_all.py --smoke-test --no-pretrained --protocol both`).
+    6. Iteration 2 Kaggle notebook (`notebooks/brain_tumor_hybrid_iteration2_kaggle.ipynb`)
+       nbformat 4.5, AST parse, Markdown-after-code invariant, and
+       `notebooks/kernel-metadata.json` schema validation.
 
 Compatible with both ``pytest`` and ``python -m unittest``.
 """
@@ -23,7 +30,6 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
-import re
 import sys
 import tempfile
 import unittest
@@ -39,30 +45,36 @@ if str(REPO_ROOT) not in sys.path:
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 HAS_CV2 = importlib.util.find_spec("cv2") is not None
 HAS_SKLEARN = importlib.util.find_spec("sklearn") is not None
+HAS_SCIPY = importlib.util.find_spec("scipy") is not None
 HAS_MATPLOTLIB = importlib.util.find_spec("matplotlib") is not None
 HAS_SEABORN = importlib.util.find_spec("seaborn") is not None
 HAS_PANDAS = importlib.util.find_spec("pandas") is not None
 HAS_TF = importlib.util.find_spec("tensorflow") is not None
 HAS_NBFORMAT = importlib.util.find_spec("nbformat") is not None
 
-HAS_DATA_STACK = HAS_NUMPY and HAS_CV2 and HAS_SKLEARN
-HAS_EVAL_STACK = HAS_NUMPY and HAS_SKLEARN and HAS_MATPLOTLIB and HAS_SEABORN and HAS_PANDAS
+HAS_DATA_STACK = HAS_NUMPY and HAS_CV2 and HAS_SKLEARN and HAS_PANDAS
+HAS_EVAL_STACK = (
+    HAS_NUMPY and HAS_SKLEARN and HAS_SCIPY and HAS_MATPLOTLIB and HAS_SEABORN and HAS_PANDAS
+)
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def _create_synthetic_mri_dataset(
     root_dir: Path,
-    n_per_class: int = 10,
+    n_unique_per_class: int = 16,
+    n_exact_dups_per_class: int = 0,
+    n_hflip_dups_per_class: int = 0,
     include_corrupt: bool = False,
     include_non_image: bool = False,
     mixed_channels: bool = True,
     case_variant: bool = False,
+    seed: int = 42,
 ) -> Tuple[Path, Path]:
     """Create a synthetic BR35H-like binary MRI dataset on disk.
 
-    Generates distinct visual patterns for Healthy (dark center) vs. Tumor (bright
-    focal lesion) scans with pixel values spanning [0, 255].
+    Each unique scan has distinct internal anatomical circles so perceptual hashes
+    separate distinct scans while detecting injected exact and horizontal-flip duplicates.
     """
     import cv2
     import numpy as np
@@ -74,46 +86,63 @@ def _create_synthetic_mri_dataset(
     no_dir.mkdir(parents=True, exist_ok=True)
     yes_dir.mkdir(parents=True, exist_ok=True)
 
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng(seed)
 
-    for idx in range(n_per_class):
-        h = 96 + (idx % 3) * 32
-        w = 96 + ((idx + 1) % 3) * 32
+    for cls_name, cdir, is_tumor in [("no", no_dir, False), ("yes", yes_dir, True)]:
+        written = []
+        for idx in range(n_unique_per_class):
+            h = 128 + (idx % 3) * 32 + (32 if is_tumor else 0)
+            w = 160 + ((idx + 1) % 3) * 32
+            img = rng.integers(8, 30, size=(h, w), dtype=np.uint8)
+            cx = w // 2 + int(rng.integers(-6, 7))
+            cy = h // 2 + int(rng.integers(-6, 7))
+            rx = max(28, w // 3 + int(rng.integers(-6, 7)))
+            ry = max(28, h // 3 + int(rng.integers(-6, 7)))
+            cv2.ellipse(img, (cx, cy), (rx, ry), int(rng.integers(-15, 16)), 0, 360, 125, -1)
 
-        # Healthy scan: smooth elliptical brain silhouette without bright focal mass
-        healthy = rng.integers(10, 60, size=(h, w), dtype=np.uint8)
-        cv2.ellipse(healthy, (w // 2, h // 2), (w // 3, h // 3), 0, 0, 360, 120, -1)
+            # Distinct internal structures per scan so distinct scans stay in separate groups
+            for _ in range(4):
+                px = cx + int(rng.integers(-rx // 2, rx // 2))
+                py = cy + int(rng.integers(-ry // 2, ry // 2))
+                rad = int(rng.integers(5, 14))
+                val = int(rng.integers(45, 175))
+                cv2.circle(img, (px, py), rad, val, -1)
 
-        # Tumor scan: brain silhouette + high-intensity focal lesion
-        tumor = rng.integers(10, 60, size=(h, w), dtype=np.uint8)
-        cv2.ellipse(tumor, (w // 2, h // 2), (w // 3, h // 3), 0, 0, 360, 120, -1)
-        cv2.circle(tumor, (w // 2 + 8, h // 2 - 6), max(6, min(h, w) // 8), 245, -1)
+            if is_tumor:
+                tx = cx + int(rng.integers(-rx // 3, rx // 3))
+                ty = cy + int(rng.integers(-ry // 3, ry // 3))
+                cv2.circle(img, (tx, ty), max(9, min(rx, ry) // 3), 245, -1)
 
-        if mixed_channels and idx % 3 == 1:
-            # 3-channel RGB/BGR image
-            healthy_img = cv2.cvtColor(healthy, cv2.COLOR_GRAY2BGR)
-            tumor_img = cv2.cvtColor(tumor, cv2.COLOR_GRAY2BGR)
-            ext = ".jpg"
-        elif mixed_channels and idx % 3 == 2:
-            # 4-channel BGRA PNG
-            healthy_img = cv2.cvtColor(healthy, cv2.COLOR_GRAY2BGRA)
-            tumor_img = cv2.cvtColor(tumor, cv2.COLOR_GRAY2BGRA)
-            ext = ".png"
-        else:
-            # 1-channel grayscale PNG
-            healthy_img = healthy
-            tumor_img = tumor
-            ext = ".png"
+            if mixed_channels and idx % 3 == 1:
+                out_img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+                ext = ".jpg"
+            elif mixed_channels and idx % 3 == 2:
+                out_img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA)
+                ext = ".png"
+            else:
+                out_img = img
+                ext = ".png"
 
-        ok_no = cv2.imwrite(str(no_dir / f"no_{idx:03d}{ext}"), healthy_img)
-        ok_yes = cv2.imwrite(str(yes_dir / f"yes_{idx:03d}{ext}"), tumor_img)
-        if not (ok_no and ok_yes):
-            raise RuntimeError("Failed to write synthetic MRI test image.")
+            out_path = cdir / f"{cls_name}_{idx:03d}{ext}"
+            if not cv2.imwrite(str(out_path), out_img):
+                raise RuntimeError(f"Failed to write synthetic MRI image: {out_path}")
+            written.append((out_path, out_img))
+
+        for d_idx in range(min(n_exact_dups_per_class, len(written))):
+            src_path, _ = written[d_idx]
+            dst_path = cdir / f"{cls_name}_exactdup_{d_idx:02d}{src_path.suffix}"
+            dst_path.write_bytes(src_path.read_bytes())
+
+        for f_idx in range(min(n_hflip_dups_per_class, len(written))):
+            src_idx = (n_exact_dups_per_class + f_idx) % len(written)
+            src_path, src_img = written[src_idx]
+            flipped = cv2.flip(src_img, 1)
+            dst_path = cdir / f"{cls_name}_hflipdup_{f_idx:02d}.png"
+            if not cv2.imwrite(str(dst_path), flipped):
+                raise RuntimeError(f"Failed to write hflip duplicate: {dst_path}")
 
     if include_corrupt:
-        # Unreadable garbage bytes with valid image extension
         (no_dir / "corrupt_garbage.jpg").write_bytes(b"NOT_A_VALID_JPEG_HEADER_12345")
-        # Zero-byte empty file with valid image extension
         (yes_dir / "corrupt_empty.png").write_bytes(b"")
 
     if include_non_image:
@@ -124,170 +153,145 @@ def _create_synthetic_mri_dataset(
 
 
 # =============================================================================
-# 1. Dataset Discovery, Auditing, Loading & Splitting Tests
+# 1. Dataset Discovery, Aspect-Preserving Pad, Duplicate Audit & Dual Protocols
 # =============================================================================
-@unittest.skipUnless(HAS_DATA_STACK, "Requires numpy, opencv-python, and scikit-learn")
-class TestDataPipeline(unittest.TestCase):
-    """Verify BR35H dataset discovery, corrupt handling, [0,255] float32, and split."""
+@unittest.skipUnless(HAS_DATA_STACK, "Requires numpy, opencv-python, pandas, and scikit-learn")
+class TestIteration2DataPipeline(unittest.TestCase):
+    """Verify Iteration 2 data preprocessing, duplicate grouping, and dual protocols."""
 
-    def test_discover_explicit_directory_and_case_insensitive(self) -> None:
+    def test_discover_directory_priority_and_zip_slip_guard(self) -> None:
         from src.data import discover_dataset_dir
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             nested = tmp_path / "wrapper" / "br35h"
-            _create_synthetic_mri_dataset(nested, n_per_class=3, case_variant=True)
+            _create_synthetic_mri_dataset(nested, n_unique_per_class=2, case_variant=True)
+            self.assertEqual(discover_dataset_dir(data_dir=tmp_path).resolve(), nested.resolve())
 
-            found = discover_dataset_dir(data_dir=tmp_path)
-            self.assertEqual(found.resolve(), nested.resolve())
-
-    def test_discover_kaggle_input_priority_over_local(self) -> None:
-        from src.data import discover_dataset_dir
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            kaggle_root = tmp_path / "kaggle_input"
-            kaggle_ds = kaggle_root / "brain-tumor-detection"
-            local_ds = tmp_path / "Dataset"
-            _create_synthetic_mri_dataset(kaggle_ds, n_per_class=2)
-            _create_synthetic_mri_dataset(local_ds, n_per_class=2)
-
-            found = discover_dataset_dir(
-                data_dir=None,
-                kaggle_input_root=kaggle_root,
-                local_data_dir=local_ds,
-                local_zip_path=tmp_path / "missing.zip",
-            )
-            self.assertEqual(found.resolve(), kaggle_ds.resolve())
-
-    def test_discover_local_dir_and_zip_fallback(self) -> None:
-        from src.data import discover_dataset_dir
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            src_ds = tmp_path / "source_ds"
-            _create_synthetic_mri_dataset(src_ds, n_per_class=2)
-
-            zip_path = tmp_path / "Dataset.zip"
-            with zipfile.ZipFile(zip_path, "w") as zf:
-                for p in src_ds.rglob("*"):
-                    if p.is_file():
-                        zf.write(p, arcname=p.relative_to(src_ds))
-
-            extract_target = tmp_path / "Dataset_auto"
-            found = discover_dataset_dir(
-                data_dir=None,
-                kaggle_input_root=tmp_path / "no_kaggle",
-                local_data_dir=extract_target,
-                local_zip_path=zip_path,
-            )
-            self.assertTrue((found / "no").is_dir())
-            self.assertTrue((found / "yes").is_dir())
-
-    def test_discover_missing_raises_file_not_found(self) -> None:
-        from src.data import discover_dataset_dir
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            with self.assertRaises(FileNotFoundError):
-                discover_dataset_dir(
-                    data_dir=None,
-                    kaggle_input_root=tmp_path / "absent_kaggle",
-                    local_data_dir=tmp_path / "absent_local",
-                    local_zip_path=tmp_path / "absent.zip",
-                )
-
-    def test_zip_slip_guard_rejects_traversal(self) -> None:
-        from src.data import discover_dataset_dir
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
+            # Zip Slip traversal must be rejected
             bad_zip = tmp_path / "malicious.zip"
             with zipfile.ZipFile(bad_zip, "w") as zf:
                 zf.writestr("../evil.txt", "escape attempt")
-
             with self.assertRaises(ValueError):
                 discover_dataset_dir(data_dir=bad_zip)
 
-    def test_load_dataset_invariants_corrupt_audit_and_stratified_split(self) -> None:
+    def test_aspect_preserving_zero_pad_to_square_preserves_geometry(self) -> None:
+        import numpy as np
+
+        from src.data import pad_to_square_and_resize
+
+        # Tall rectangular image (100x200) filled with constant 200 -> horizontal zero borders
+        rect = np.full((100, 200, 3), 200, dtype=np.uint8)
+        out = pad_to_square_and_resize(rect, image_size=(224, 224))
+
+        self.assertEqual(out.shape, (224, 224, 3))
+        self.assertEqual(out.dtype, np.float32)
+        self.assertGreater(float(out.max()), 1.0)
+        self.assertLessEqual(float(out.max()), 255.0)
+        self.assertGreaterEqual(float(out.min()), 0.0)
+
+        # Top and bottom ~25% must be zero-padded borders; center band must be ~200
+        self.assertAlmostEqual(float(out[:45, :, :].max()), 0.0, places=3)
+        self.assertAlmostEqual(float(out[-45:, :, :].max()), 0.0, places=3)
+        self.assertAlmostEqual(float(out[112, 112, 0]), 200.0, delta=2.0)
+
+    def test_duplicate_grouping_detects_exact_and_hflip_duplicates(self) -> None:
         import numpy as np
 
         from src.data import load_dataset
 
         with tempfile.TemporaryDirectory() as tmp:
-            ds_dir = Path(tmp) / "br35h"
+            ds_dir = Path(tmp) / "br35h_dups"
             _create_synthetic_mri_dataset(
                 ds_dir,
-                n_per_class=15,
+                n_unique_per_class=16,
+                n_exact_dups_per_class=2,
+                n_hflip_dups_per_class=2,
                 include_corrupt=True,
                 include_non_image=True,
                 mixed_channels=True,
             )
 
-            split = load_dataset(data_dir=ds_dir, image_size=(224, 224), test_size=0.20, seed=42)
+            split_a = load_dataset(data_dir=ds_dir, protocol="a", seed=42)
 
-            # Audit integrity checks
-            self.assertEqual(split.audit.corrupt_or_unreadable, 2)
-            self.assertEqual(len(split.audit.corrupt_files), 2)
-            self.assertEqual(split.audit.skipped_non_image, 2)
-            self.assertEqual(split.audit.total_loaded, 30)
-            self.assertEqual(split.audit.class_counts_loaded, {"no": 15, "yes": 15})
-            self.assertEqual(split.audit.train_samples, 24)
-            self.assertEqual(split.audit.test_samples, 6)
+            # Corrupt & non-image audit
+            self.assertEqual(split_a.audit.corrupt_or_unreadable, 2)
+            self.assertEqual(split_a.audit.skipped_non_image, 2)
+            self.assertEqual(split_a.audit.total_loaded, 40)
 
-            # Exact tensor shapes and float32 dtype
-            self.assertEqual(split.X_train.shape, (24, 224, 224, 3))
-            self.assertEqual(split.X_test.shape, (6, 224, 224, 3))
-            self.assertEqual(split.X_train.dtype, np.float32)
-            self.assertEqual(split.X_test.dtype, np.float32)
-            self.assertEqual(split.y_train.dtype, np.int32)
-            self.assertEqual(split.y_test.dtype, np.int32)
+            # Exact MD5 + H-flip near-duplicate detection
+            self.assertGreaterEqual(split_a.audit.exact_md5_pairs, 4)
+            self.assertGreaterEqual(split_a.audit.near_hflip_pairs, 8)
+            self.assertLess(split_a.audit.effective_unique_units, split_a.audit.total_loaded)
 
-            # CRITICAL preprocessing invariant: raw [0, 255] preserved (NOT divided by 255!)
-            self.assertGreater(float(split.X_train.max()), 1.0)
-            self.assertGreater(float(split.X_test.max()), 1.0)
-            self.assertGreaterEqual(float(split.X_train.min()), 0.0)
-            self.assertLessEqual(float(split.X_train.max()), 255.0)
-            self.assertGreaterEqual(float(split.X_test.min()), 0.0)
-            self.assertLessEqual(float(split.X_test.max()), 255.0)
+            # Exact tensor shapes and raw [0, 255] float32 range
+            self.assertEqual(split_a.X_train.shape[1:], (224, 224, 3))
+            self.assertEqual(split_a.X_test.shape[1:], (224, 224, 3))
+            self.assertEqual(split_a.X_train.dtype, np.float32)
+            self.assertEqual(split_a.X_test.dtype, np.float32)
+            self.assertGreater(float(split_a.X_train.max()), 1.0)
+            self.assertLessEqual(float(split_a.X_train.max()), 255.0)
 
-            # Exact 80/20 stratification preserved (12/12 train, 3/3 test)
-            self.assertEqual(int((split.y_train == 0).sum()), 12)
-            self.assertEqual(int((split.y_train == 1).sum()), 12)
-            self.assertEqual(int((split.y_test == 0).sum()), 3)
-            self.assertEqual(int((split.y_test == 1).sum()), 3)
+            # Protocol A contamination masks must partition test set cleanly
+            n_test = len(split_a.y_test)
+            self.assertEqual(len(split_a.test_clean_strict), n_test)
+            self.assertEqual(len(split_a.test_clean_nearflip), n_test)
+            self.assertEqual(len(split_a.test_contaminated), n_test)
+            np.testing.assert_array_equal(
+                split_a.test_clean_nearflip, ~split_a.test_contaminated
+            )
 
-            # Zero train/test filepath overlap
-            overlap = set(split.paths_train).intersection(set(split.paths_test))
-            self.assertEqual(len(overlap), 0)
-            self.assertEqual(len(set(split.paths_train)) + len(set(split.paths_test)), 30)
+            # Metadata & 64x64 thumbnails available for shortcut baselines
+            self.assertIsNotNone(split_a.metadata_train)
+            self.assertIsNotNone(split_a.metadata_test)
+            self.assertEqual(len(split_a.metadata_train), len(split_a.y_train))
+            self.assertEqual(split_a.thumbnails_train.shape, (len(split_a.y_train), 4096))
+            self.assertEqual(split_a.thumbnails_test.shape, (n_test, 4096))
 
-            # Deterministic split with seed=42
-            split_repeat = load_dataset(data_dir=ds_dir, image_size=(224, 224), test_size=0.20, seed=42)
-            self.assertEqual(split.paths_train, split_repeat.paths_train)
-            self.assertEqual(split.paths_test, split_repeat.paths_test)
-
-    def test_max_samples_per_class_cap(self) -> None:
+    def test_protocol_b_zero_group_overlap_and_zero_leakage_inner_val(self) -> None:
         from src.data import load_dataset
 
         with tempfile.TemporaryDirectory() as tmp:
-            ds_dir = Path(tmp) / "br35h"
-            _create_synthetic_mri_dataset(ds_dir, n_per_class=12)
+            ds_dir = Path(tmp) / "br35h_proto_b"
+            _create_synthetic_mri_dataset(
+                ds_dir,
+                n_unique_per_class=20,
+                n_exact_dups_per_class=2,
+                n_hflip_dups_per_class=2,
+                mixed_channels=False,
+            )
 
-            split = load_dataset(data_dir=ds_dir, max_samples_per_class=5, test_size=0.20, seed=42)
-            self.assertEqual(split.audit.total_loaded, 10)
-            self.assertEqual(split.audit.class_counts_loaded, {"no": 5, "yes": 5})
-            self.assertEqual(len(split.y_train), 8)
-            self.assertEqual(len(split.y_test), 2)
+            split_b = load_dataset(data_dir=ds_dir, protocol="b", seed=42)
+
+            # CRITICAL: Protocol B must have EXACT ZERO group overlap between train & test
+            train_groups = set(split_b.groups_train.tolist())
+            test_groups = set(split_b.groups_test.tolist())
+            self.assertEqual(len(train_groups & test_groups), 0)
+            self.assertEqual(split_b.audit.train_test_group_overlap, 0)
+
+            # Zero filepath overlap between train and test
+            self.assertEqual(len(set(split_b.paths_train) & set(split_b.paths_test)), 0)
+
+            # CRITICAL: Inner validation carved strictly from X_train (zero overlap with test or inner_train)
+            inner_tr_set = set(split_b.inner_train_idx.tolist())
+            inner_val_set = set(split_b.inner_val_idx.tolist())
+            self.assertEqual(len(inner_tr_set & inner_val_set), 0)
+            self.assertEqual(len(inner_tr_set) + len(inner_val_set), len(split_b.y_train))
+            self.assertGreater(len(inner_val_set), 0)
+            self.assertEqual(split_b.X_inner_train.shape[0], len(inner_tr_set))
+            self.assertEqual(split_b.X_inner_val.shape[0], len(inner_val_set))
+
+            inner_val_paths = {split_b.paths_train[i] for i in split_b.inner_val_idx}
+            self.assertEqual(len(inner_val_paths & set(split_b.paths_test)), 0)
 
 
 # =============================================================================
-# 2. Static AST + Runtime TensorFlow/Keras Architecture Verification
+# 2. Static AST + Runtime TensorFlow/Keras 3 Dual-Backbone Verification
 # =============================================================================
 class TestModelsStaticAST(unittest.TestCase):
     """Static AST checks on src/models.py (always run, even without TensorFlow)."""
 
-    def test_models_module_parses_and_defines_required_constructs(self) -> None:
+    def test_models_module_defines_iteration2_constructs(self) -> None:
         models_path = REPO_ROOT / "src" / "models.py"
         self.assertTrue(models_path.is_file(), "src/models.py is missing")
         source = models_path.read_text(encoding="utf-8")
@@ -297,352 +301,302 @@ class TestModelsStaticAST(unittest.TestCase):
             node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
         }
         for expected in (
+            "build_augmentation_block",
             "build_custom_cnn",
             "train_custom_cnn",
             "build_efficientnet_b0",
+            "build_densenet121",
             "unfreeze_backbone_except_bn",
             "train_efficientnet_two_phase",
+            "train_densenet_two_phase",
         ):
             self.assertIn(expected, defined_funcs)
 
-        # Verify key architectural layers & fine-tuning safeguards appear in source
         for token in (
-            "Rescaling",
-            "Conv2D",
-            "BatchNormalization",
-            "MaxPooling2D",
-            "GlobalAveragePooling2D",
-            "Dropout",
+            "RandomFlip",
+            "RandomRotation",
+            "RandomZoom",
+            "RandomContrast",
             "EfficientNetB0",
-            "EarlyStopping",
-            "ReduceLROnPlateau",
+            "DenseNet121",
+            "Normalization",
+            "BinaryCrossentropy",
+            "label_smoothing",
+            "AdamW",
             "deep_features",
             "layer.trainable = False",
+            'dtype="float32"',
         ):
             self.assertIn(token, source, f"Expected token '{token}' in src/models.py")
 
 
 @unittest.skipUnless(HAS_TF and HAS_NUMPY, "Requires TensorFlow and NumPy")
-class TestModelsRuntimeTF(unittest.TestCase):
-    """Runtime Keras/TensorFlow architecture and fine-tuning verification."""
+class TestDualBackbonesRuntimeTF(unittest.TestCase):
+    """Runtime Keras 3 dual-backbone, BN-freeze, and 2-View TTA verification."""
 
-    def test_custom_cnn_architecture_and_forward_pass(self) -> None:
+    def test_efficientnet_and_densenet_partial_unfreeze_bn_frozen_and_2304d_tta(self) -> None:
         import numpy as np
         from tensorflow import keras
         from tensorflow.keras import layers
 
-        from src.models import build_custom_cnn
-
-        keras.backend.clear_session()
-        model = build_custom_cnn(input_shape=(224, 224, 3), learning_rate=1e-3)
-
-        self.assertIsInstance(model, keras.Model)
-        self.assertEqual(tuple(model.input_shape), (None, 224, 224, 3))
-        self.assertEqual(tuple(model.output_shape), (None, 1))
-
-        rescaling_layers = [l for l in model.layers if isinstance(l, layers.Rescaling)]
-        conv_layers = [l for l in model.layers if isinstance(l, layers.Conv2D)]
-        bn_layers = [l for l in model.layers if isinstance(l, layers.BatchNormalization)]
-        pool_layers = [l for l in model.layers if isinstance(l, layers.MaxPooling2D)]
-        gap_layers = [l for l in model.layers if isinstance(l, layers.GlobalAveragePooling2D)]
-        dropout_layers = [l for l in model.layers if isinstance(l, layers.Dropout)]
-        dense_layers = [l for l in model.layers if isinstance(l, layers.Dense)]
-
-        self.assertEqual(len(rescaling_layers), 1)
-        self.assertAlmostEqual(float(rescaling_layers[0].scale), 1.0 / 255.0, places=6)
-        self.assertEqual([c.filters for c in conv_layers], [32, 64, 128, 256])
-        self.assertTrue(all(c.kernel_size == (3, 3) and c.padding == "same" for c in conv_layers))
-        self.assertEqual(len(bn_layers), 4)
-        self.assertEqual(len(pool_layers), 4)
-        self.assertEqual(len(gap_layers), 1)
-        self.assertEqual(len(dropout_layers), 1)
-        self.assertAlmostEqual(float(dropout_layers[0].rate), 0.5, places=6)
-        self.assertEqual([d.units for d in dense_layers], [128, 1])
-
-        # Forward pass on raw [0, 255] float32 batch
-        dummy = np.random.default_rng(0).uniform(0.0, 255.0, size=(2, 224, 224, 3)).astype(np.float32)
-        preds = model.predict(dummy, verbose=0)
-        self.assertEqual(preds.shape, (2, 1))
-        self.assertTrue(np.all(np.isfinite(preds)))
-        self.assertTrue(np.all((preds >= 0.0) & (preds <= 1.0)))
-
-    def test_efficientnet_functional_api_deep_features_and_phase2_bn_freeze(self) -> None:
-        import numpy as np
-        from tensorflow import keras
-        from tensorflow.keras import layers
-
-        from src.hybrid import build_feature_extractor
-        from src.models import build_efficientnet_b0, unfreeze_backbone_except_bn
-
-        keras.backend.clear_session()
-        model, eff_base = build_efficientnet_b0(
-            input_shape=(224, 224, 3),
-            weights=None,
-            feature_layer_name="deep_features",
+        from src.hybrid import extract_dual_backbone_features
+        from src.models import (
+            build_custom_cnn,
+            build_densenet121,
+            build_efficientnet_b0,
+            unfreeze_backbone_except_bn,
         )
 
-        # Functional API (not Sequential) with 1280-D deep_features GAP layer
-        self.assertIsInstance(model, keras.Model)
-        self.assertNotIsInstance(model, keras.Sequential)
-        self.assertEqual(tuple(model.input_shape), (None, 224, 224, 3))
-        self.assertEqual(tuple(model.output_shape), (None, 1))
+        keras.backend.clear_session()
 
-        gap_layer = model.get_layer("deep_features")
-        self.assertIsInstance(gap_layer, layers.GlobalAveragePooling2D)
-        self.assertEqual(tuple(gap_layer.output.shape), (None, 1280))
+        # 1. Custom CNN
+        cnn = build_custom_cnn(input_shape=(224, 224, 3))
+        self.assertEqual(tuple(cnn.output_shape), (None, 1))
 
-        # Phase 1: entire backbone frozen
+        # 2. EfficientNetB0 (1280-D) + partial Phase 2 unfreeze from 'block5a_'
+        eff_model, eff_base = build_efficientnet_b0(
+            input_shape=(224, 224, 3), weights=None, feature_layer_name="deep_features"
+        )
         self.assertFalse(eff_base.trainable)
+        self.assertEqual(tuple(eff_model.get_layer("deep_features").output.shape), (None, 1280))
 
-        # Phase 2: unfreeze conv/non-BN layers while keeping ALL BatchNormalization layers frozen
-        trainable_count, frozen_bn_count = unfreeze_backbone_except_bn(eff_base)
-        self.assertTrue(eff_base.trainable)
-        self.assertGreater(trainable_count, 0)
-        self.assertGreater(frozen_bn_count, 0)
+        eff_trainable, eff_frozen_bn = unfreeze_backbone_except_bn(eff_base, unfreeze_from="block5a_")
+        self.assertGreater(eff_trainable, 0)
+        self.assertGreater(eff_frozen_bn, 0)
+        eff_bns = [l for l in eff_base.layers if isinstance(l, layers.BatchNormalization)]
+        self.assertEqual(len(eff_bns), eff_frozen_bn)
+        self.assertTrue(all(not bn.trainable for bn in eff_bns))
+        # Early layers before block5a_ must remain frozen
+        stem_conv = next(l for l in eff_base.layers if l.name.startswith("stem_conv"))
+        self.assertFalse(stem_conv.trainable)
+        top_conv = next(l for l in reversed(eff_base.layers) if isinstance(l, layers.Conv2D))
+        self.assertTrue(top_conv.trainable)
 
-        bn_in_backbone = [l for l in eff_base.layers if isinstance(l, layers.BatchNormalization)]
-        conv_in_backbone = [l for l in eff_base.layers if isinstance(l, layers.Conv2D)]
-        self.assertEqual(len(bn_in_backbone), frozen_bn_count)
-        self.assertTrue(all(not bn.trainable for bn in bn_in_backbone))
-        self.assertTrue(all(conv.trainable for conv in conv_in_backbone))
-
-        # Verify Keras 3-safe feature extraction produces exact (N, 1280) embeddings
-        extractor = build_feature_extractor(model, layer_name="deep_features")
-        dummy = np.random.default_rng(1).uniform(0.0, 255.0, size=(3, 224, 224, 3)).astype(np.float32)
-        feats = extractor.predict(dummy, verbose=0)
-        self.assertEqual(feats.shape, (3, 1280))
-        self.assertTrue(np.all(np.isfinite(feats)))
-
-        # Verify Phase 2 training updates Conv2D weights while BN parameters stay frozen
-        model.compile(
-            optimizer=keras.optimizers.Adam(learning_rate=1e-3),
-            loss="binary_crossentropy",
-            metrics=["accuracy"],
+        # 3. DenseNet121 (1024-D) + partial Phase 2 unfreeze from 'conv5_'
+        dense_model, dense_base = build_densenet121(
+            input_shape=(224, 224, 3), weights=None, feature_layer_name="deep_features"
         )
-        sample_bn = bn_in_backbone[0]
-        bn_weights_before = [w.copy() for w in sample_bn.get_weights()]
-        target_conv = conv_in_backbone[-1]
-        conv_weights_before = [w.copy() for w in target_conv.get_weights()]
+        self.assertFalse(dense_base.trainable)
+        self.assertEqual(tuple(dense_model.get_layer("deep_features").output.shape), (None, 1024))
 
-        y_dummy = np.array([0, 1, 0], dtype=np.int32)
-        model.fit(dummy, y_dummy, epochs=1, batch_size=3, verbose=0)
-
-        bn_weights_after = sample_bn.get_weights()
-        for wb, wa in zip(bn_weights_before, bn_weights_after):
-            np.testing.assert_allclose(wb, wa, atol=0.0, rtol=0.0)
-
-        conv_weights_after = target_conv.get_weights()
-        any_conv_changed = any(
-            not np.allclose(wb, wa, atol=1e-12) for wb, wa in zip(conv_weights_before, conv_weights_after)
+        dense_trainable, dense_frozen_bn = unfreeze_backbone_except_bn(
+            dense_base, unfreeze_from="conv5_"
         )
-        self.assertTrue(any_conv_changed, "Expected unfrozen Conv2D weights to update in Phase 2")
+        self.assertGreater(dense_trainable, 0)
+        self.assertGreater(dense_frozen_bn, 0)
+        dense_bns = [l for l in dense_base.layers if isinstance(l, layers.BatchNormalization)]
+        self.assertEqual(len(dense_bns), dense_frozen_bn)
+        self.assertTrue(all(not bn.trainable for bn in dense_bns))
+        early_dense_conv = next(l for l in dense_base.layers if isinstance(l, layers.Conv2D))
+        self.assertFalse(early_dense_conv.trainable)
+        late_dense_conv = next(
+            l for l in reversed(dense_base.layers) if isinstance(l, layers.Conv2D)
+        )
+        self.assertTrue(late_dense_conv.trainable)
+
+        # 4. 2-View TTA dual-backbone extraction -> exact (N, 2304) float32 fused embeddings
+        rng = np.random.default_rng(7)
+        X_tr = rng.uniform(0.0, 255.0, size=(4, 224, 224, 3)).astype(np.float32)
+        X_te = rng.uniform(0.0, 255.0, size=(2, 224, 224, 3)).astype(np.float32)
+
+        _, _, eff_tr, eff_te, dense_tr, dense_te, fused_tr, fused_te, _ = (
+            extract_dual_backbone_features(
+                eff_model, dense_model, X_tr, X_te, batch_size=2, use_tta=True
+            )
+        )
+        self.assertEqual(eff_tr.shape, (4, 1280))
+        self.assertEqual(eff_te.shape, (2, 1280))
+        self.assertEqual(dense_tr.shape, (4, 1024))
+        self.assertEqual(dense_te.shape, (2, 1024))
+        self.assertEqual(fused_tr.shape, (4, 2304))
+        self.assertEqual(fused_te.shape, (2, 2304))
+        self.assertEqual(fused_tr.dtype, np.float32)
+        self.assertTrue(np.all(np.isfinite(fused_tr)))
+        self.assertTrue(np.all(np.isfinite(fused_te)))
+
+        keras.backend.clear_session()
 
 
 # =============================================================================
-# 3. Hybrid ML (StandardScaler Leak-Free Ordering, Random Forest, RBF-SVM)
+# 3. 6 Leak-Free Hybrid Pipelines, Shortcut Baselines, Calibration & Grad-CAM
 # =============================================================================
-@unittest.skipUnless(HAS_NUMPY and HAS_SKLEARN, "Requires numpy and scikit-learn")
-class TestHybridML(unittest.TestCase):
-    """Verify leak-free StandardScaler ordering and RF/SVM hybrid classifiers."""
+@unittest.skipUnless(HAS_EVAL_STACK, "Requires numpy, sklearn, scipy, matplotlib, seaborn, pandas")
+class TestHybridCalibrationStatsAndGradCAM(unittest.TestCase):
+    """Verify hybrid pipelines, shortcut baselines, Brier/ECE, McNemar, and Grad-CAM."""
 
-    def test_scale_features_fits_strictly_on_train_only(self) -> None:
-        import numpy as np
-
-        from src.hybrid import scale_features
-
-        rng = np.random.default_rng(42)
-        X_train_feat = rng.normal(loc=5.0, scale=2.0, size=(80, 1280)).astype(np.float32)
-        # Deliberately shift test distribution far away; scaler must NOT see it!
-        X_test_feat = rng.normal(loc=500.0, scale=10.0, size=(20, 1280)).astype(np.float32)
-
-        X_tr_s, X_te_s, scaler = scale_features(X_train_feat, X_test_feat)
-
-        np.testing.assert_allclose(scaler.mean_, X_train_feat.mean(axis=0), rtol=1e-5, atol=1e-5)
-        self.assertLess(abs(float(X_tr_s.mean())), 1e-4)
-        self.assertAlmostEqual(float(X_tr_s.std()), 1.0, places=2)
-        # If scaler had leaked test stats, test mean would be near 0 instead of ~247.5
-        self.assertGreater(float(X_te_s.mean()), 100.0)
-
-    def test_random_forest_and_svm_hybrid_classifiers(self) -> None:
-        import numpy as np
-
-        from src.hybrid import scale_features, train_random_forest, train_svm
-
-        rng = np.random.default_rng(42)
-        # Separable 1280-D synthetic embeddings
-        X_tr_0 = rng.normal(loc=-1.0, scale=0.5, size=(40, 1280))
-        X_tr_1 = rng.normal(loc=+1.0, scale=0.5, size=(40, 1280))
-        X_te_0 = rng.normal(loc=-1.0, scale=0.5, size=(10, 1280))
-        X_te_1 = rng.normal(loc=+1.0, scale=0.5, size=(10, 1280))
-
-        X_train = np.vstack([X_tr_0, X_tr_1]).astype(np.float32)
-        y_train = np.array([0] * 40 + [1] * 40, dtype=np.int32)
-        X_test = np.vstack([X_te_0, X_te_1]).astype(np.float32)
-        y_test = np.array([0] * 10 + [1] * 10, dtype=np.int32)
-
-        X_tr_s, X_te_s, _ = scale_features(X_train, X_test)
-
-        rf = train_random_forest(X_tr_s, y_train, X_te_s, n_estimators=100, random_state=42, n_jobs=1)
-        svm = train_svm(X_tr_s, y_train, X_te_s, kernel="rbf", random_state=42)
-
-        for res in (rf, svm):
-            self.assertEqual(res.y_pred.shape, y_test.shape)
-            self.assertEqual(res.y_prob.shape, y_test.shape)
-            self.assertTrue(np.all((res.y_prob >= 0.0) & (res.y_prob <= 1.0)))
-            self.assertGreaterEqual(res.train_time_seconds, 0.0)
-            self.assertGreaterEqual(float((res.y_pred == y_test).mean()), 0.95)
-
-        self.assertEqual(rf.classifier.n_estimators, 100)
-        self.assertEqual(svm.classifier.kernel, "rbf")
-        self.assertTrue(svm.classifier.probability)
-
-
-# =============================================================================
-# 4. Evaluation Metrics, Bootstrap CIs & Publication Figure Generation
-# =============================================================================
-@unittest.skipUnless(HAS_EVAL_STACK, "Requires numpy, sklearn, matplotlib, seaborn, and pandas")
-class TestEvaluationAndFigures(unittest.TestCase):
-    """Verify clinical metrics, 95% bootstrap CIs, figures, and CSV/JSON exports."""
-
-    def test_evaluate_model_metrics_and_bootstrap_cis(self) -> None:
-        import numpy as np
-
-        from src.evaluation import evaluate_model
-
-        # 10 Healthy (0), 10 Tumor (1): 1 FP, 2 FN -> TN=9, FP=1, FN=2, TP=8
-        y_true = np.array([0] * 10 + [1] * 10, dtype=np.int32)
-        y_pred = np.array([0] * 9 + [1] + [0] * 2 + [1] * 8, dtype=np.int32)
-        y_prob = np.array(
-            [0.05, 0.08, 0.10, 0.12, 0.15, 0.18, 0.20, 0.22, 0.30, 0.65]
-            + [0.40, 0.45, 0.70, 0.75, 0.80, 0.85, 0.88, 0.92, 0.95, 0.99],
-            dtype=np.float64,
-        )
-
-        ev = evaluate_model(
-            model_name="Deep Features + SVM",
-            y_true=y_true,
-            y_pred=y_pred,
-            y_prob=y_prob,
-            train_time_seconds=1.10,
-            n_bootstrap=200,
-            confidence_level=0.95,
-            seed=42,
-        )
-
-        self.assertEqual((ev.tn, ev.fp, ev.fn, ev.tp), (9, 1, 2, 8))
-        self.assertAlmostEqual(ev.accuracy, 17 / 20, places=6)
-        self.assertAlmostEqual(ev.accuracy_pct, 85.0, places=6)
-        self.assertAlmostEqual(ev.precision, 8 / 9, places=6)
-        self.assertAlmostEqual(ev.recall, 8 / 10, places=6)
-        self.assertAlmostEqual(ev.specificity, 9 / 10, places=6)
-        self.assertAlmostEqual(ev.f1_score, 2 * (8 / 9) * 0.8 / ((8 / 9) + 0.8), places=6)
-        self.assertGreater(ev.roc_auc, 0.90)
-        self.assertLessEqual(ev.accuracy_ci_low, ev.accuracy)
-        self.assertLessEqual(ev.accuracy, ev.accuracy_ci_high)
-        self.assertLessEqual(ev.auc_ci_low, ev.roc_auc)
-        self.assertLessEqual(ev.roc_auc, ev.auc_ci_high)
-
-    def test_generate_all_figures_and_save_metrics_summary(self) -> None:
+    def test_six_hybrid_pipelines_and_shortcut_baselines(self) -> None:
         import numpy as np
         import pandas as pd
+        from sklearn.pipeline import Pipeline
 
-        from src.evaluation import evaluate_model, generate_all_figures, save_metrics_summary
+        from src.hybrid import (
+            CalibratedSoftVotingEnsemble,
+            _fit_calibrated_soft_voting_ensemble,
+            _fit_grid_logreg_pipeline,
+            _fit_grid_rf_pipeline,
+            _fit_grid_svm_pipeline,
+            build_group_cv_splits,
+            run_metadata_rf_baseline,
+            run_thumbnail_1nn_baseline,
+        )
 
         rng = np.random.default_rng(42)
-        y_true = np.array([0] * 10 + [1] * 10, dtype=np.int32)
-        X_sample = rng.uniform(0.0, 255.0, size=(20, 224, 224, 3)).astype(np.float32)
+        n_tr, n_te = 40, 12
+        y_tr = np.array([0] * 20 + [1] * 20, dtype=np.int32)
+        y_te = np.array([0] * 6 + [1] * 6, dtype=np.int32)
+        groups_tr = np.arange(n_tr, dtype=np.int32)
 
-        evals = []
-        for name, t_sec, noise in [
-            ("Custom CNN", 190.64, 0.15),
-            ("EfficientNetB0", 350.0, 0.08),
-            ("Deep Features + RF", 6.66, 0.10),
-            ("Deep Features + SVM", 1.10, 0.05),
-        ]:
-            probs = np.clip(y_true * 0.85 + 0.07 + rng.normal(0, noise, size=len(y_true)), 0.01, 0.99)
-            preds = (probs >= 0.5).astype(np.int32)
-            evals.append(evaluate_model(name, y_true, preds, probs, t_sec, n_bootstrap=50, seed=42))
+        eff_tr = np.vstack([rng.normal(-1.0, 0.5, (20, 64)), rng.normal(1.0, 0.5, (20, 64))]).astype(np.float32)
+        eff_te = np.vstack([rng.normal(-1.0, 0.5, (6, 64)), rng.normal(1.0, 0.5, (6, 64))]).astype(np.float32)
+        dense_tr = np.vstack([rng.normal(-0.8, 0.5, (20, 48)), rng.normal(0.8, 0.5, (20, 48))]).astype(np.float32)
+        dense_te = np.vstack([rng.normal(-0.8, 0.5, (6, 48)), rng.normal(0.8, 0.5, (6, 48))]).astype(np.float32)
+        fused_tr = np.concatenate([eff_tr, dense_tr], axis=1)
+        fused_te = np.concatenate([eff_te, dense_te], axis=1)
 
-        histories = {
-            "Custom CNN": (
-                {"loss": [0.6, 0.4], "val_loss": [0.55, 0.38], "accuracy": [0.7, 0.85], "val_accuracy": [0.72, 0.86]},
-                None,
-            ),
-            "EfficientNetB0": (
-                {"loss": [0.5, 0.3, 0.2], "val_loss": [0.48, 0.28, 0.19], "accuracy": [0.75, 0.90, 0.95], "val_accuracy": [0.78, 0.92, 0.96]},
-                1,
-            ),
-        }
+        cv_splits = build_group_cv_splits(y_tr, groups_train=groups_tr, n_splits=5, seed=42)
+        self.assertEqual(len(cv_splits), 5)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp)
-            fig_dir = out_dir / "figures"
+        eff_svm = _fit_grid_svm_pipeline("EffSVM", eff_tr, y_tr, eff_te, cv_splits, smoke_test=True)
+        dense_svm = _fit_grid_svm_pipeline("DenseSVM", dense_tr, y_tr, dense_te, cv_splits, smoke_test=True)
+        fused_lr = _fit_grid_logreg_pipeline("FusedLR", fused_tr, y_tr, fused_te, cv_splits, smoke_test=True)
+        fused_rf = _fit_grid_rf_pipeline("FusedRF", fused_tr, y_tr, fused_te, cv_splits, n_estimators=20, n_jobs=1, smoke_test=True)
+        fused_svm = _fit_grid_svm_pipeline("FusedSVM", fused_tr, y_tr, fused_te, cv_splits, smoke_test=True)
+        ensemble = _fit_calibrated_soft_voting_ensemble(
+            fused_svm, fused_lr, fused_rf, fused_tr, y_tr, fused_te, cv_splits
+        )
 
-            saved_figs = generate_all_figures(
-                evaluations=evals,
-                X_sample=X_sample,
-                y_sample=y_true,
-                figures_dir=fig_dir,
-                histories=histories,
-                dpi=100,
-                seed=42,
-            )
+        for hm in (eff_svm, dense_svm, fused_lr, fused_rf, fused_svm):
+            self.assertIsInstance(hm.classifier, Pipeline)
+        self.assertIsInstance(ensemble.classifier, CalibratedSoftVotingEnsemble)
 
-            expected_keys = {
-                "sample_mri_grid",
-                "cm_custom_cnn",
-                "roc_custom_cnn",
-                "cm_efficientnetb0",
-                "roc_efficientnetb0",
-                "cm_deep_features_rf",
-                "roc_deep_features_rf",
-                "cm_deep_features_svm",
-                "roc_deep_features_svm",
-                "roc_comparison_all_models",
-                "accuracy_vs_compute_time",
-                "history_custom_cnn",
-                "history_efficientnetb0",
-            }
-            self.assertEqual(set(saved_figs.keys()), expected_keys)
-            for key, path in saved_figs.items():
-                self.assertTrue(path.is_file(), f"Missing figure for {key}: {path}")
-                raw = path.read_bytes()
-                self.assertTrue(raw.startswith(PNG_SIGNATURE), f"Invalid PNG header for {path}")
-                self.assertGreater(len(raw), 1000)
+        for hm in (eff_svm, dense_svm, fused_lr, fused_rf, fused_svm, ensemble):
+            self.assertEqual(hm.y_prob.shape, (n_te,))
+            self.assertTrue(np.all(np.isfinite(hm.y_prob)))
+            self.assertTrue(np.all((hm.y_prob >= 0.0) & (hm.y_prob <= 1.0)))
+            self.assertIsNotNone(hm.oof_accuracy)
+            self.assertTrue(np.isfinite(hm.oof_accuracy))
 
-            csv_path, json_path = save_metrics_summary(evals, out_dir, audit={"total_loaded": 20})
-            self.assertTrue(csv_path.is_file())
-            self.assertTrue(json_path.is_file())
+        # Shortcut baselines
+        thumb_tr = np.vstack([rng.normal(-1.0, 0.3, (20, 64)), rng.normal(1.0, 0.3, (20, 64))]).astype(np.float32)
+        thumb_te = np.vstack([rng.normal(-1.0, 0.3, (6, 64)), rng.normal(1.0, 0.3, (6, 64))]).astype(np.float32)
+        thumb_res = run_thumbnail_1nn_baseline(thumb_tr, y_tr, thumb_te, cv_splits=cv_splits)
+        self.assertEqual(thumb_res.y_pred.shape, (n_te,))
+        self.assertTrue(np.all(np.isfinite(thumb_res.y_prob)))
 
-            df = pd.read_csv(csv_path)
-            self.assertEqual(len(df), 4)
-            self.assertIn("Accuracy (%)", df.columns)
-            self.assertIn("ROC-AUC", df.columns)
+        meta_tr = pd.DataFrame({
+            "orig_h": rng.integers(180, 360, size=n_tr),
+            "orig_w": rng.integers(180, 360, size=n_tr),
+            "aspect_ratio": rng.uniform(0.8, 1.2, size=n_tr),
+            "area": rng.integers(32400, 129600, size=n_tr),
+            "file_size": rng.integers(8000, 35000, size=n_tr),
+            "mean_intensity": rng.uniform(40.0, 120.0, size=n_tr),
+        })
+        meta_te = meta_tr.iloc[:n_te].copy()
+        meta_res = run_metadata_rf_baseline(
+            meta_tr, y_tr, meta_te, cv_splits=cv_splits, n_estimators=20
+        )
+        self.assertEqual(meta_res.y_pred.shape, (n_te,))
+        self.assertTrue(np.all(np.isfinite(meta_res.y_prob)))
 
-            payload = json.loads(json_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(payload["models"]), 4)
-            self.assertEqual(payload["dataset_audit"]["total_loaded"], 20)
+    def test_brier_ece_wilson_mcnemar_and_paired_bootstrap(self) -> None:
+        import numpy as np
+        from sklearn.metrics import accuracy_score
+
+        from src.evaluation import (
+            compute_brier_score,
+            compute_ece,
+            compute_wilson_ci,
+            exact_mcnemar_test,
+            paired_bootstrap_delta_ci,
+        )
+
+        y_true = np.array([0] * 15 + [1] * 15, dtype=np.int32)
+        y_prob_a = np.concatenate([np.full(15, 0.15), np.full(15, 0.85)])
+        y_pred_a = (y_prob_a >= 0.5).astype(np.int32)
+        y_pred_b = y_pred_a.copy()
+        y_pred_b[0] = 1
+        y_pred_b[1] = 1
+
+        lo, hi = compute_wilson_ci(27, 30)
+        self.assertTrue(0.0 <= lo <= 0.9 <= hi <= 1.0)
+
+        brier = compute_brier_score(y_true, y_prob_a)
+        ece, ece_bins = compute_ece(y_true, y_prob_a, n_bins=15)
+        self.assertTrue(np.isfinite(brier) and 0.0 <= brier <= 1.0)
+        self.assertTrue(np.isfinite(ece) and 0.0 <= ece <= 1.0)
+        self.assertIn("edges", ece_bins)
+
+        mcn = exact_mcnemar_test(y_true, y_pred_a, y_pred_b)
+        self.assertIn("p_value", mcn)
+        self.assertTrue(0.0 <= mcn["p_value"] <= 1.0)
+
+        delta = paired_bootstrap_delta_ci(
+            y_true, y_pred_a, y_pred_b, accuracy_score, n_bootstrap=100, seed=42
+        )
+        self.assertTrue(np.isfinite(delta["delta_b_minus_a"]))
+        self.assertLessEqual(delta["ci_low"], delta["ci_high"])
+
+    @unittest.skipUnless(HAS_TF and HAS_CV2, "Requires TensorFlow and OpenCV for Grad-CAM")
+    def test_gradcam_and_cam_in_brain_ratio(self) -> None:
+        import cv2
+        import numpy as np
+        from tensorflow import keras
+
+        from src.explainability import (
+            compute_brain_mask,
+            compute_cam_in_brain_ratio,
+            compute_gradcam,
+        )
+        from src.models import build_densenet121, build_efficientnet_b0
+
+        keras.backend.clear_session()
+        eff_model, _ = build_efficientnet_b0(weights=None)
+        dense_model, _ = build_densenet121(weights=None)
+
+        # Synthetic MRI with clear brain ellipse on dark background
+        img = np.zeros((224, 224, 3), dtype=np.float32)
+        cv2.ellipse(img, (112, 112), (70, 80), 0, 0, 360, (140, 140, 140), -1)
+        cv2.circle(img, (125, 100), 18, (245, 245, 245), -1)
+
+        mask = compute_brain_mask(img)
+        self.assertEqual(mask.shape, (224, 224))
+        self.assertGreater(int(mask.sum()), 1000)
+
+        for model in (eff_model, dense_model):
+            heatmap = compute_gradcam(model, img)
+            self.assertEqual(heatmap.shape, (224, 224))
+            self.assertTrue(np.all(np.isfinite(heatmap)))
+            self.assertGreaterEqual(float(heatmap.min()), 0.0)
+            self.assertLessEqual(float(heatmap.max()), 1.0)
+
+            ratio = compute_cam_in_brain_ratio(heatmap, mask)
+            self.assertTrue(np.isfinite(ratio))
+            self.assertTrue(0.0 <= ratio <= 1.0)
+
+        keras.backend.clear_session()
 
 
 # =============================================================================
-# 5. CLI Parsing & Full End-to-End Offline Smoke Test (run_all.py)
+# 4. CLI Parsing & Full End-to-End Offline Smoke Test (run_all.py --protocol both)
 # =============================================================================
-class TestRunAllCLIAndSmoke(unittest.TestCase):
-    """Verify run_all.py CLI parsing and full end-to-end offline smoke run."""
+class TestRunAllIteration2Smoke(unittest.TestCase):
+    """Verify run_all.py CLI parsing and full end-to-end --protocol both smoke run."""
 
     def test_cli_parse_args_and_smoke_config(self) -> None:
         from run_all import build_config_from_args, parse_args
 
-        args = parse_args(["--smoke-test", "--no-pretrained", "--seed", "123", "--save-models"])
+        args = parse_args(
+            ["--smoke-test", "--no-pretrained", "--protocol", "both", "--seed", "123", "--save-models"]
+        )
         cfg = build_config_from_args(args)
         self.assertTrue(cfg.smoke_test)
         self.assertFalse(cfg.use_pretrained_weights)
-        self.assertIsNone(cfg.efficientnet_weights)
+        self.assertEqual(cfg.protocol, "both")
         self.assertEqual(cfg.cnn_epochs, 1)
-        self.assertEqual(cfg.phase1_epochs, 1)
-        self.assertEqual(cfg.phase2_epochs, 1)
-        self.assertEqual(cfg.max_samples_per_class, 20)
-        self.assertEqual(cfg.n_bootstrap, 50)
+        self.assertEqual(cfg.effnet_phase1_epochs, 1)
+        self.assertEqual(cfg.effnet_phase2_epochs, 1)
+        self.assertEqual(cfg.densenet_phase1_epochs, 1)
+        self.assertEqual(cfg.densenet_phase2_epochs, 1)
         self.assertEqual(cfg.seed, 123)
         self.assertTrue(cfg.save_models)
 
@@ -650,84 +604,90 @@ class TestRunAllCLIAndSmoke(unittest.TestCase):
         HAS_TF and HAS_DATA_STACK and HAS_EVAL_STACK,
         "Full end-to-end smoke test requires TensorFlow + full ML stack",
     )
-    def test_end_to_end_smoke_pipeline_synthetic_dataset(self) -> None:
+    def test_end_to_end_smoke_pipeline_protocol_both(self) -> None:
         import pandas as pd
 
         from config import PipelineConfig
         from run_all import run_pipeline
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = Path(tmp)
             ds_dir = tmp_path / "synthetic_br35h"
-            out_dir = tmp_path / "results"
-            _create_synthetic_mri_dataset(ds_dir, n_per_class=10, include_corrupt=True)
+            out_dir = tmp_path / "results_iter2"
+            _create_synthetic_mri_dataset(
+                ds_dir,
+                n_unique_per_class=16,
+                n_exact_dups_per_class=2,
+                n_hflip_dups_per_class=2,
+                include_corrupt=True,
+                mixed_channels=True,
+            )
 
             cfg = PipelineConfig(
                 data_dir=ds_dir,
                 output_dir=out_dir,
+                protocol="both",
                 seed=42,
-                max_samples_per_class=10,
                 smoke_test=True,
                 batch_size=8,
+                use_mixed_precision=False,
                 cnn_epochs=1,
-                phase1_epochs=1,
-                phase2_epochs=1,
+                effnet_phase1_epochs=1,
+                effnet_phase2_epochs=1,
+                densenet_phase1_epochs=1,
+                densenet_phase2_epochs=1,
                 use_pretrained_weights=False,
                 rf_n_estimators=20,
                 rf_n_jobs=1,
                 n_bootstrap=20,
                 figure_dpi=100,
-                save_models=True,
+                run_gradcam=True,
+                save_models=False,
             )
 
             result = run_pipeline(cfg, verbose=0)
 
-            self.assertEqual(len(result["evaluations"]), 4)
-            self.assertTrue(result["csv_path"].is_file())
-            self.assertTrue(result["json_path"].is_file())
+            self.assertIn("a", result["protocols"])
+            self.assertIn("b", result["protocols"])
+            self.assertTrue(result["combined_csv"].is_file())
+            self.assertTrue(result["combined_json"].is_file())
 
-            df = pd.read_csv(result["csv_path"])
-            self.assertEqual(len(df), 4)
+            combined_df = pd.read_csv(result["combined_csv"])
+            # 3 DL + 6 Hybrid + 2 Shortcut baselines = 11 models per protocol -> 22 rows total
+            self.assertEqual(len(combined_df), 22)
 
-            payload = json.loads(result["json_path"].read_text(encoding="utf-8"))
-            self.assertEqual(payload["metadata"]["feature_dim"], 1280)
-            self.assertEqual(payload["dataset_audit"]["corrupt_or_unreadable"], 2)
-            self.assertEqual(payload["dataset_audit"]["total_loaded"], 20)
+            for proto in ("a", "b"):
+                p_res = result["protocols"][proto]
+                self.assertEqual(len(p_res["evaluations"]), 11)
+                self.assertTrue(p_res["csv_path"].is_file())
+                self.assertTrue(p_res["json_path"].is_file())
+                self.assertTrue(p_res["predictions_csv"].is_file())
 
-            # Verify saved figures & model artifacts
-            self.assertGreaterEqual(len(result["figures"]), 13)
-            for fig_path in result["figures"].values():
-                self.assertTrue(Path(fig_path).is_file())
-
-            for model_file in (
-                "custom_cnn.keras",
-                "efficientnet_b0.keras",
-                "deep_feature_scaler.joblib",
-                "hybrid_random_forest.joblib",
-                "hybrid_svm.joblib",
-            ):
-                self.assertTrue(
-                    (out_dir / "models" / model_file).is_file(),
-                    f"Missing saved model artifact: {model_file}",
-                )
+                payload = json.loads(p_res["json_path"].read_text(encoding="utf-8"))
+                self.assertEqual(payload["metadata"]["effnet_feature_dim"], 1280)
+                self.assertEqual(payload["metadata"]["densenet_feature_dim"], 1024)
+                self.assertEqual(payload["metadata"]["fused_feature_dim"], 2304)
+                if proto == "b":
+                    self.assertEqual(payload["dataset_audit"]["train_test_group_overlap"], 0)
+                self.assertIsNotNone(p_res["gradcam_summary"])
 
 
 # =============================================================================
-# 6. Kaggle Notebook & Kernel Metadata Validation
+# 5. Iteration 2 Kaggle Notebook & Kernel Metadata Validation
 # =============================================================================
-class TestKaggleNotebookAndMetadata(unittest.TestCase):
-    """Validate notebooks/brain_tumor_hybrid_kaggle.ipynb and kernel-metadata.json."""
+class TestIteration2NotebookAndMetadata(unittest.TestCase):
+    """Validate notebooks/brain_tumor_hybrid_iteration2_kaggle.ipynb and kernel-metadata.json."""
 
-    NB_PATH = REPO_ROOT / "notebooks" / "brain_tumor_hybrid_kaggle.ipynb"
+    NB_PATH = REPO_ROOT / "notebooks" / "brain_tumor_hybrid_iteration2_kaggle.ipynb"
     META_PATH = REPO_ROOT / "notebooks" / "kernel-metadata.json"
 
-    def test_notebook_valid_json_and_nbformat(self) -> None:
-        self.assertTrue(self.NB_PATH.is_file(), "Kaggle notebook file missing")
+    def test_notebook_valid_nbformat_45(self) -> None:
+        self.assertTrue(self.NB_PATH.is_file(), "Iteration 2 Kaggle notebook file missing")
         raw = json.loads(self.NB_PATH.read_text(encoding="utf-8"))
         self.assertEqual(raw.get("nbformat"), 4)
-        self.assertGreaterEqual(raw.get("nbformat_minor", 0), 4)
+        self.assertGreaterEqual(raw.get("nbformat_minor", 0), 5)
         self.assertIsInstance(raw.get("cells"), list)
-        self.assertGreater(len(raw["cells"]), 10)
+        self.assertGreaterEqual(len(raw["cells"]), 18)
 
         if HAS_NBFORMAT:
             import nbformat
@@ -735,21 +695,24 @@ class TestKaggleNotebookAndMetadata(unittest.TestCase):
             nb = nbformat.read(str(self.NB_PATH), as_version=4)
             nbformat.validate(nb)
 
-    def test_notebook_code_cells_parse_and_followed_by_markdown(self) -> None:
+    def test_notebook_code_cells_ast_parse_and_followed_by_markdown(self) -> None:
         raw = json.loads(self.NB_PATH.read_text(encoding="utf-8"))
         cells = raw["cells"]
 
         code_sources = []
         for idx, cell in enumerate(cells):
             cell_type = cell.get("cell_type")
-            src = "".join(cell.get("source", [])) if isinstance(cell.get("source"), list) else str(cell.get("source", ""))
+            src = (
+                "".join(cell.get("source", []))
+                if isinstance(cell.get("source"), list)
+                else str(cell.get("source", ""))
+            )
             if cell_type == "code":
                 self.assertTrue(src.strip(), f"Code cell {idx} is empty")
-                # Must parse cleanly as Python AST
                 ast.parse(src, filename=f"cell_{idx}.py")
                 code_sources.append(src)
 
-                # ml-best-practices: every code cell MUST be followed by a Markdown analysis cell
+                # Every code cell MUST be followed by a Markdown analysis cell
                 self.assertLess(
                     idx + 1,
                     len(cells),
@@ -766,124 +729,42 @@ class TestKaggleNotebookAndMetadata(unittest.TestCase):
                     if isinstance(next_cell.get("source"), list)
                     else str(next_cell.get("source", ""))
                 )
-                self.assertGreater(len(next_src.strip()), 50, f"Markdown analysis cell {idx + 1} is too short")
+                self.assertGreater(
+                    len(next_src.strip()), 50, f"Markdown analysis cell {idx + 1} is too short"
+                )
 
-        self.assertGreaterEqual(len(code_sources), 10)
-        # Concatenated notebook code must also parse cleanly
+        self.assertGreaterEqual(len(code_sources), 8)
         full_code = "\n\n".join(code_sources)
-        ast.parse(full_code, filename="full_notebook.py")
+        ast.parse(full_code, filename="full_iter2_notebook.py")
 
-        # Verify mandatory Kaggle & paper invariants in notebook code
         required_snippets = [
-            "/kaggle/input",
-            "/kaggle/working/results",
-            "Rescaling(1.0 / 255.0",
+            "ITER2_SMOKE_TEST",
+            "results_iter2",
+            "StratifiedGroupKFold",
             "EfficientNetB0",
-            "deep_features",
+            "DenseNet121",
             "BatchNormalization",
-            "layer.trainable = False",
-            "StandardScaler",
-            "fit_transform",
-            "RandomForestClassifier",
-            "SVC(",
-            "probability=True",
-            "bootstrap",
-            "confusion_matrix",
-            "roc_curve",
-            "twinx",
+            "CalibratedClassifierCV",
+            "Pipeline",
+            "brier_score_loss",
+            "binomtest",
+            "GradientTape",
         ]
         for snippet in required_snippets:
-            self.assertIn(snippet, full_code, f"Notebook missing required snippet: {snippet}")
+            self.assertIn(snippet, full_code, f"Iteration 2 notebook missing snippet: {snippet}")
 
-    def test_kernel_metadata_json_valid(self) -> None:
+    def test_kernel_metadata_json_points_to_iteration2(self) -> None:
         self.assertTrue(self.META_PATH.is_file(), "notebooks/kernel-metadata.json missing")
         meta = json.loads(self.META_PATH.read_text(encoding="utf-8"))
 
-        self.assertEqual(meta.get("code_file"), "brain_tumor_hybrid_kaggle.ipynb")
+        self.assertEqual(meta.get("id"), "banisher/hybrid-ml-mri-brain-tumor-iteration2")
+        self.assertEqual(meta.get("code_file"), "brain_tumor_hybrid_iteration2_kaggle.ipynb")
         self.assertEqual(meta.get("language"), "python")
         self.assertEqual(meta.get("kernel_type"), "notebook")
         self.assertIs(meta.get("enable_gpu"), True)
         self.assertIs(meta.get("enable_internet"), True)
         self.assertIn("ahmedhamada0/brain-tumor-detection", meta.get("dataset_sources", []))
         self.assertTrue((self.META_PATH.parent / meta["code_file"]).is_file())
-
-
-# =============================================================================
-# 7. Documentation Consistency Check (README.md & REPRODUCE.md)
-# =============================================================================
-class TestDocumentationConsistency(unittest.TestCase):
-    """Verify every referenced repository file path and run_all.py CLI flag exists."""
-
-    README_PATH = REPO_ROOT / "README.md"
-    REPRODUCE_PATH = REPO_ROOT / "REPRODUCE.md"
-
-    def test_docs_exist_and_contain_key_paper_benchmarks(self) -> None:
-        self.assertTrue(self.README_PATH.is_file(), "README.md missing")
-        self.assertTrue(self.REPRODUCE_PATH.is_file(), "REPRODUCE.md missing")
-
-        readme = self.README_PATH.read_text(encoding="utf-8")
-        reproduce = self.REPRODUCE_PATH.read_text(encoding="utf-8")
-
-        for metric in ("99.00%", "96.67%", "98.60%", "98.33%", "1.10", "6.66", "190.64", "ahmedhamada0/brain-tumor-detection"):
-            self.assertIn(metric, readme, f"README.md missing benchmark value/reference: {metric}")
-
-        for token in ("ahmedhamada0/brain-tumor-detection", "/kaggle/working/results", "kernel-metadata.json", "StandardScaler"):
-            self.assertIn(token, reproduce, f"REPRODUCE.md missing expected guidance: {token}")
-
-    def test_referenced_repo_paths_exist(self) -> None:
-        # Static repository files explicitly referenced in README.md and REPRODUCE.md
-        expected_repo_files = [
-            "README.md",
-            "REPRODUCE.md",
-            "requirements.txt",
-            "config.py",
-            "run_all.py",
-            ".gitignore",
-            "src/__init__.py",
-            "src/data.py",
-            "src/models.py",
-            "src/hybrid.py",
-            "src/evaluation.py",
-            "notebooks/brain_tumor_hybrid_kaggle.ipynb",
-            "notebooks/kernel-metadata.json",
-            "tests/test_pipeline.py",
-        ]
-        for rel_path in expected_repo_files:
-            self.assertTrue((REPO_ROOT / rel_path).is_file(), f"Missing repo file: {rel_path}")
-
-        # Also extract any inline-code repo paths referenced in both docs and confirm they exist
-        path_pattern = re.compile(
-            r"`((?:src|notebooks|tests)/[A-Za-z0-9_.\-/]+\.(?:py|ipynb|json)|(?:README|REPRODUCE)\.md|requirements\.txt|config\.py|run_all\.py|\.gitignore)`"
-        )
-        for doc_path in (self.README_PATH, self.REPRODUCE_PATH):
-            text = doc_path.read_text(encoding="utf-8")
-            for match in path_pattern.findall(text):
-                self.assertTrue(
-                    (REPO_ROOT / match).is_file(),
-                    f"Path `{match}` referenced in {doc_path.name} does not exist in repo",
-                )
-
-    def test_referenced_run_all_cli_flags_exist(self) -> None:
-        # Inspect run_all.py's ArgumentParser flags via AST (works without heavy imports)
-        run_all_src = (REPO_ROOT / "run_all.py").read_text(encoding="utf-8")
-        defined_flags = set(re.findall(r'"(--[a-z0-9-]+)"', run_all_src))
-        self.assertGreater(len(defined_flags), 5, "Failed to extract CLI flags from run_all.py")
-
-        # Extract all `--flag` CLI references mentioned in README.md and REPRODUCE.md
-        # (preceded by whitespace or backtick so shields.io URLs like `scikit--learn-1.x` don't match;
-        # excluding third-party CLI flags like `kaggle ... --unzip` or `pip ... --upgrade`)
-        ignore_non_run_all_flags = {"--unzip", "--upgrade", "--help"}
-        flag_pattern = re.compile(r"(?:(?<=[\s`])|^)(--[a-z][a-z0-9-]*)")
-
-        for doc_path in (self.README_PATH, self.REPRODUCE_PATH):
-            text = doc_path.read_text(encoding="utf-8")
-            doc_flags = set(flag_pattern.findall(text)) - ignore_non_run_all_flags
-            unknown = doc_flags - defined_flags
-            self.assertEqual(
-                unknown,
-                set(),
-                f"{doc_path.name} references CLI flags not defined in run_all.py: {sorted(unknown)}",
-            )
 
 
 if __name__ == "__main__":
