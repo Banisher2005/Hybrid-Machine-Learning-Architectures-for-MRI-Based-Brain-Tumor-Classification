@@ -187,7 +187,7 @@ If you find this code or methodology useful in your research, please cite our pa
   title     = {A Comparative Evaluation of Deep Learning and Hybrid Machine Learning Architectures for MRI-Based Brain Tumor Classification},
   author    = {Tejasvin Kansal, Abhinav Kumar, Atharv Thombare, Krisheka Harikrishnan, Sowmya Natarajan, Harisudha Kuresan},
   institution = {SRM Institute of Science and Technology, Kattankulathur, Tamil Nadu, India},
-  year      = {2025},
+  year      = {2026},
   url       = {https://github.com/Banisher2005/Hybrid-Machine-Learning-Architectures-for-MRI-Based-Brain-Tumor-Classification}
 }
 ```
