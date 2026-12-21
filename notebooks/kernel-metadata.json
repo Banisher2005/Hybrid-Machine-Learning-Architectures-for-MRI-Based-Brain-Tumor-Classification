@@ -9,7 +9,8 @@
   "enable_tpu": false,
   "enable_internet": true,
   "dataset_sources": [
-    "ahmedhamada0/brain-tumor-detection"
+    "ahmedhamada0/brain-tumor-detection",
+    "sartajbhuvaji/brain-tumor-classification-mri"
   ],
   "competition_sources": [],
   "kernel_sources": [],

@@ -1,0 +1,7 @@
+model_a,model_b,b_a_correct_b_wrong,c_a_wrong_b_correct,n_discordant,p_value,significant_alpha_0_05
+Hybrid EffNetB0 + RBF-SVM,Custom CNN (4-Block),41,1,42,0.0,True
+Hybrid EffNetB0 + RBF-SVM,VGG16,3,3,6,1.0,False
+Hybrid EffNetB0 + RBF-SVM,ResNet50,7,2,9,0.179688,False
+Hybrid EffNetB0 + RBF-SVM,MobileNetV2,16,1,17,0.000275,True
+Hybrid EffNetB0 + RBF-SVM,EfficientNetB0 (E2E),2,0,2,0.5,False
+Hybrid EffNetB0 + RBF-SVM,Hybrid EffNetB0 + RF,3,1,4,0.625,False

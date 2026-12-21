@@ -1,0 +1,15 @@
+{
+  "total_images": 3000,
+  "n_healthy": 1500,
+  "n_tumor": 1500,
+  "n_exact_md5_groups": 1,
+  "n_exact_md5_duplicates": 1,
+  "n_near_hflip_groups": 355,
+  "unique_scan_units": 548,
+  "dhash_hamming_threshold": 4,
+  "split_train": 2100,
+  "split_val": 300,
+  "split_test": 600,
+  "test_contaminated_count": 552,
+  "test_contaminated_pct": 92.0
+}

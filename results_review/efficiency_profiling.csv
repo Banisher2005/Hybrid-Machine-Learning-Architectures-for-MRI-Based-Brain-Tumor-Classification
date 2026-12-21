@@ -1,0 +1,8 @@
+model,backbone_train_s,feat_extract_train_s,feat_extract_test_s,classifier_fit_s,total_e2e_train_s,latency_bs1_ms,latency_bs32_ms,total_params,trainable_params,classifier_complexity,disk_size_mb,peak_mem_mb
+Custom CNN (4-Block),171.748,0.0,0.0,0.0,171.748,22.883,0.912,423361,422401,End-to-End Sigmoid Head,8.17,6134.25
+VGG16,82.354,0.0,0.0,0.0,82.354,32.947,2.273,14780481,7145217,End-to-End Sigmoid Head,165.529,7330.6
+ResNet50,132.733,0.0,0.0,0.0,132.733,247.801,8.209,23850113,15215873,End-to-End Sigmoid Head,323.838,6738.79
+MobileNetV2,93.807,0.0,0.0,0.0,93.807,174.302,5.885,2422081,1674817,End-to-End Sigmoid Head,35.395,7113.16
+EfficientNetB0 (E2E),255.94,0.0,0.0,0.0,255.94,328.871,10.511,4213668,4129629,End-to-End Sigmoid Head,80.075,8120.39
+Hybrid EffNetB0 + RF,255.94,11.148,2.069,2.543,269.631,356.352,11.858,4049571,3965532,100 trees / 16538 nodes,17.587,8197.95
+Hybrid EffNetB0 + RBF-SVM,255.94,11.148,2.069,4.205,271.293,325.756,11.259,4049571,3965532,638 support vectors (1280-D),22.53,8208.84

@@ -1,0 +1,3 @@
+model,n_train,n_test,fit_s,accuracy,macro_precision,macro_recall,macro_f1,weighted_f1,macro_roc_auc_ovr
+4-Class Transfer: EffNetB0 + RF,2540,232,3.343,0.8276,0.8536,0.8261,0.8249,0.819,0.9743
+4-Class Transfer: EffNetB0 + RBF-SVM,2540,232,11.688,0.7371,0.8164,0.7425,0.7065,0.7137,0.9486

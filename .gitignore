@@ -50,6 +50,7 @@ data/
 
 # Experiment outputs (large model weights stay untracked; metrics & figures are kept)
 results/models/
+results_review/models/
 logs/
 *.log
 

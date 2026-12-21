@@ -1,0 +1,8 @@
+cv_scheme,model,n_folds,accuracy_mean,accuracy_std,precision_mean,precision_std,recall_mean,recall_std,specificity_mean,specificity_std,f1_mean,f1_std,roc_auc_mean,roc_auc_std
+Stratified 5-Fold,Hybrid EffNetB0 + RBF-SVM,5,0.993,0.0018,0.9901,0.0065,0.996,0.0043,0.99,0.0067,0.993,0.0018,0.9999,0.0001
+Stratified 5-Fold,Hybrid EffNetB0 + RF,5,0.9873,0.0038,0.9854,0.0055,0.9893,0.0043,0.9853,0.0056,0.9874,0.0038,0.999,0.0005
+Stratified 5-Fold,Deep Features + L2-LogReg,5,0.9923,0.0022,0.9927,0.0036,0.992,0.0038,0.9927,0.0037,0.9923,0.0022,0.9987,0.0015
+Group-Disjoint 5-Fold,Hybrid EffNetB0 + RBF-SVM,5,0.9813,0.0169,0.9739,0.0306,0.99,0.0058,0.9727,0.0329,0.9817,0.0162,0.9976,0.004
+Group-Disjoint 5-Fold,Hybrid EffNetB0 + RF,5,0.956,0.0174,0.9359,0.0289,0.98,0.0115,0.932,0.0325,0.9572,0.0163,0.9934,0.0058
+Group-Disjoint 5-Fold,Deep Features + L2-LogReg,5,0.9817,0.0143,0.9797,0.0214,0.984,0.0114,0.9793,0.0223,0.9818,0.014,0.9972,0.004
+Stratified 5-Fold,Custom CNN (4-Block),5,0.4713,0.0641,0.4751,0.0556,0.8867,0.2534,0.056,0.1252,0.6138,0.1181,0.3052,0.0315

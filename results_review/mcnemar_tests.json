@@ -1,0 +1,56 @@
+[
+  {
+    "model_a": "Hybrid EffNetB0 + RBF-SVM",
+    "model_b": "Custom CNN (4-Block)",
+    "b_a_correct_b_wrong": 41,
+    "c_a_wrong_b_correct": 1,
+    "n_discordant": 42,
+    "p_value": 0.0,
+    "significant_alpha_0_05": true
+  },
+  {
+    "model_a": "Hybrid EffNetB0 + RBF-SVM",
+    "model_b": "VGG16",
+    "b_a_correct_b_wrong": 3,
+    "c_a_wrong_b_correct": 3,
+    "n_discordant": 6,
+    "p_value": 1.0,
+    "significant_alpha_0_05": false
+  },
+  {
+    "model_a": "Hybrid EffNetB0 + RBF-SVM",
+    "model_b": "ResNet50",
+    "b_a_correct_b_wrong": 7,
+    "c_a_wrong_b_correct": 2,
+    "n_discordant": 9,
+    "p_value": 0.179688,
+    "significant_alpha_0_05": false
+  },
+  {
+    "model_a": "Hybrid EffNetB0 + RBF-SVM",
+    "model_b": "MobileNetV2",
+    "b_a_correct_b_wrong": 16,
+    "c_a_wrong_b_correct": 1,
+    "n_discordant": 17,
+    "p_value": 0.000275,
+    "significant_alpha_0_05": true
+  },
+  {
+    "model_a": "Hybrid EffNetB0 + RBF-SVM",
+    "model_b": "EfficientNetB0 (E2E)",
+    "b_a_correct_b_wrong": 2,
+    "c_a_wrong_b_correct": 0,
+    "n_discordant": 2,
+    "p_value": 0.5,
+    "significant_alpha_0_05": false
+  },
+  {
+    "model_a": "Hybrid EffNetB0 + RBF-SVM",
+    "model_b": "Hybrid EffNetB0 + RF",
+    "b_a_correct_b_wrong": 3,
+    "c_a_wrong_b_correct": 1,
+    "n_discordant": 4,
+    "p_value": 0.625,
+    "significant_alpha_0_05": false
+  }
+]

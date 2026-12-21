@@ -1,0 +1,102 @@
+{
+  "config": {
+    "seed": 42,
+    "smoke_test": false,
+    "use_gpu": true,
+    "mixed_precision_policy": "mixed_float16",
+    "img_size": 224,
+    "batch_size": 32,
+    "weights": "imagenet",
+    "split_ratios": {
+      "train": 0.7,
+      "val": 0.1,
+      "test": 0.2
+    },
+    "augmentation": {
+      "horizontal_flip": true,
+      "rotation_factor": 0.05,
+      "zoom_factor": 0.08
+    },
+    "cnn_epochs": 20,
+    "cnn_lr": 0.001,
+    "vgg16_p1_epochs": 5,
+    "vgg16_p2_epochs": 10,
+    "resnet50_p1_epochs": 5,
+    "resnet50_p2_epochs": 10,
+    "mobilenetv2_p1_epochs": 5,
+    "mobilenetv2_p2_epochs": 10,
+    "effnet_p1_epochs": 8,
+    "effnet_p2_epochs": 12,
+    "p1_lr": 0.001,
+    "p2_lr": 1e-05,
+    "early_stopping_patience": 4,
+    "reduce_lr_patience": 2,
+    "rf_n_estimators": 100,
+    "cv_folds": 5,
+    "cv_cnn_epochs": 12,
+    "bootstrap_iters": 1000,
+    "dhash_hamming_threshold": 4,
+    "latency_warmup_bs1": 10,
+    "latency_runs_bs1": 50,
+    "latency_warmup_bs32": 5,
+    "latency_runs_bs32": 20
+  },
+  "environment": {
+    "python": "3.13.16",
+    "os": "Linux 6.18.55+",
+    "tensorflow": "2.21.0",
+    "keras": "3.13.2",
+    "scikit_learn": "1.6.1",
+    "scipy": "1.16.3",
+    "gpus": [
+      "/physical_device:GPU:0",
+      "/physical_device:GPU:1"
+    ]
+  },
+  "datasets": {
+    "br35h_audit": {
+      "total_images": 3000,
+      "n_healthy": 1500,
+      "n_tumor": 1500,
+      "n_exact_md5_groups": 1,
+      "n_exact_md5_duplicates": 1,
+      "n_near_hflip_groups": 355,
+      "unique_scan_units": 548,
+      "dhash_hamming_threshold": 4,
+      "split_train": 2100,
+      "split_val": 300,
+      "split_test": 600,
+      "test_contaminated_count": 552,
+      "test_contaminated_pct": 92.0
+    },
+    "sartaj_training_audit": {
+      "raw": 2870,
+      "dropped_br35h_overlap": 330,
+      "clean": 2540
+    },
+    "sartaj_testing_audit": {
+      "raw": 394,
+      "dropped_br35h_overlap": 162,
+      "clean": 232
+    }
+  },
+  "artifacts": [
+    "cv_5fold_summary.csv",
+    "duplicate_audit.json",
+    "efficiency_profiling.csv",
+    "external_validation_4class.csv",
+    "external_validation_binary.csv",
+    "mcnemar_tests.csv",
+    "mcnemar_tests.json",
+    "metrics_7models.csv",
+    "metrics_7models.json"
+  ],
+  "figures": [
+    "confusion_matrices_7models.png",
+    "cv_5fold_stratified_vs_group.png",
+    "efficiency_latency_size_pareto.png",
+    "external_sartaj_generalization.png",
+    "roc_curves_7models.png",
+    "same_split_7models_comparison.png"
+  ]
+}
